@@ -9,9 +9,11 @@ use terminal::Tab;
 
 struct Server {
     alerts:alerts::Alerts, host: Host, panes: Vec<Pane>, status:String, details:String, next:Instant, busy:bool, paused:bool,
+    generation: u64,
+    pending: Option<tokio::task::AbortHandle>,
 }
-enum Task { Poll, Preview(Pane), Create(Option<Pane>) }
-struct Reply { id:usize, rows:Result<Vec<Pane>,String>, message:Option<String> }
+enum Task { Poll, Refresh, Preview(Pane), Create(Option<Pane>) }
+struct Reply { id:usize, generation:u64, rows:Result<Vec<Pane>,String>, message:Option<String> }
 struct App {
     runtime:tokio::runtime::Runtime, tx:mpsc::Sender<Reply>, rx:mpsc::Receiver<Reply>,
     servers:Vec<Server>, terminal:String, text:String, alias:String, username:String, filter:String, aliases:Vec<String>,
@@ -45,20 +47,25 @@ impl App {
             self.text="Invalid tmux socket in config. Use a socket name such as work, or omit socket for the default server.".into();return;
         }
         if let Some(s)=self.servers.iter_mut().find(|s|s.host.alias==host.alias && s.host.socket==host.socket){
+            if !s.busy { s.status="Connecting".into(); s.details.clear(); }
             s.paused=false;
             s.next=Instant::now();
             return;
         }
-        self.servers.push(Server{alerts:Default::default(),host,panes:vec![],status:"Connecting".into(),details:String::new(),next:Instant::now(),busy:false,paused:false});
+        self.servers.push(Server{alerts:Default::default(),host,panes:vec![],status:"Connecting".into(),details:String::new(),next:Instant::now(),busy:false,paused:false,generation:0,pending:None});
     }
     fn start(&mut self,id:usize,task:Task,ctx:&egui::Context){
         let s=&mut self.servers[id];
         if s.busy{return;}
-        s.busy=true;
+        // Only passive inventory can be superseded by an explicit action.
+        if let Some(pending) = s.pending.take() { pending.abort(); }
+        s.generation += 1;
+        let generation = s.generation;
+        s.busy = !matches!(&task, Task::Poll) || s.status == "Connecting";
         let h=s.host.clone();
         let tx=self.tx.clone();
         let ctx=ctx.clone();
-        self.runtime.spawn(async move{
+        s.pending = Some(self.runtime.spawn(async move{
             let mut rows=h.list().await;
             let mut message=None;
             let target=match &task{Task::Preview(p)|Task::Create(Some(p))=>Some(p),_=>None};
@@ -66,7 +73,7 @@ impl App {
                 message=Some("Target changed. Select again.".into());
             }else{
                 match task{
-                    Task::Poll=>{},
+                    Task::Poll|Task::Refresh=>{},
                     Task::Preview(p)=>{
                         message=Some(match h.run(&format!("capture-pane -p -t %{} -S -100",p.pane)).await{
                             Ok(v)=>{let lines:Vec<_>=v.lines().collect();
@@ -81,9 +88,9 @@ impl App {
                     }
                 }
             }
-            let _=tx.send(Reply{id,rows,message});
+            let _=tx.send(Reply{id,generation,rows,message});
             ctx.request_repaint();
-        });
+        }).abort_handle());
     }
     fn dashboard(&mut self,ui:&mut egui::Ui){
         let accent = egui::Color32::from_rgb(91,210,189);
@@ -167,6 +174,18 @@ impl App {
             ui.separator();
             let host=format!("{} / {}",s.host.alias,s.host.socket.as_deref().unwrap_or("default"));
             let connected=matches!(s.status.as_str(),"Online"|"No server");
+            if s.status == "Disconnected" {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&host);
+                    ui.weak("Disconnected");
+                    if ui.button("Reconnect").clicked() {
+                        s.status = "Connecting".into();
+                        s.paused = false;
+                        work = Some((id,Task::Refresh));
+                    }
+                });
+                continue;
+            }
             let waiting=s.status=="Connecting";
             ui.horizontal_wrapped(|ui|{
                 ui.heading(&host);
@@ -184,11 +203,25 @@ impl App {
             ui.horizontal_wrapped(|ui|{
                 if !waiting && ui.add_enabled(!s.busy,egui::Button::new(if connected{"Refresh"}else{"Retry"})).clicked(){
                     s.paused=false;
-                    s.next=Instant::now();
+                    work=Some((id,Task::Refresh));
                     if !connected {s.status="Connecting".into();s.details.clear();}
                 }
                 if connected && ui.add_enabled(!s.busy,egui::Button::new("+ Session")).clicked(){
                     work=Some((id,Task::Create(None)));
+                }
+                if ui.button("Disconnect")
+                    .on_hover_text("Stop monitoring and detach embedded tabs for this host. External terminals stay open.")
+                    .clicked() {
+                    if let Some(pending) = s.pending.take() { pending.abort(); }
+                    s.generation += 1;
+                    s.busy = false;
+                    s.paused = true;
+                    s.status = "Disconnected".into();
+                    s.details.clear();
+                    s.panes.clear();
+                    s.alerts = Default::default();
+                    self.text.clear();
+                    self.tabs.retain(|tab| tab.server_id != id);
                 }
                 if !waiting && ui.button("Copy diagnostic command").clicked(){
                     ui.ctx().copy_text(format!("ssh -T -oRemoteCommand=none -oBatchMode=yes -oStrictHostKeyChecking=yes -- {} '{} list-sessions -F \"#{{session_id}}\"'",s.host.alias,s.host.base()));
@@ -210,7 +243,7 @@ impl App {
                     if ui.button("Open here").clicked(){
                         let label=format!("{host} · {} / ${}",p.server,p.session);
                         if let Some(i)=self.tabs.iter().position(|t|t.name==label){self.selected=Some(i);}
-                        else if let Some(t)=Tab::open(label,&s.host,p,ui.ctx().clone()){
+                        else if let Some(t)=Tab::open(id,label,&s.host,p,ui.ctx().clone()){
                             self.selected=Some(self.tabs.len());self.tabs.push(t);
                         }else{self.text="Could not open PTY".into();}
                     }
@@ -229,7 +262,10 @@ impl eframe::App for App{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
         ctx.request_repaint_after(Duration::from_millis(500));
         while let Ok(r)=self.rx.try_recv(){
-            let s=&mut self.servers[r.id];s.busy=false;
+            let s=&mut self.servers[r.id];
+            if r.generation != s.generation { continue; }
+            s.pending = None;
+            s.busy=false;
             s.details.clear();
             s.status=match r.rows{
                 Ok(rows)=>{if s.alerts.update(&rows) && !self.quiet {alerts::notify();} s.panes=rows;"Online".into()}
@@ -246,7 +282,7 @@ impl eframe::App for App{
         }
         for id in 0..self.servers.len(){
             let s=&self.servers[id];
-            if !s.busy&&!s.paused&&s.next<=Instant::now(){self.start(id,Task::Poll,ctx);}
+            if s.pending.is_none()&&!s.paused&&s.next<=Instant::now(){self.start(id,Task::Poll,ctx);}
         }
         let before=self.selected;
         egui::CentralPanel::default().show(ctx,|ui|{
