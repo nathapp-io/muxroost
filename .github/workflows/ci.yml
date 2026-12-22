@@ -1,4 +1,4 @@
-name: Labeled SSH form test
+name: Clipboard and host lifecycle test
 on: [push]
 permissions:
   actions: read
@@ -13,7 +13,7 @@ jobs:
       matrix:
         include:
           - version: new
-            run: 51048861384
+            run: 51097671320
     steps:
       - uses: actions/download-artifact@v5
         with:
@@ -21,7 +21,7 @@ jobs:
           run-id: ${{ matrix.run }}
           name: muxroost-ubuntu-24.04
           path: art
-      - run: sudo apt-get update && sudo apt-get install -y tmux zsh openssh-server xvfb xterm xauth xdotool python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y tmux zsh openssh-server xvfb xterm xauth xdotool xclip python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
       - name: Exercise packaged desktop over SSH
         env:
           VERSION: ${{ matrix.version }}
@@ -75,6 +75,7 @@ jobs:
           EOF
           cat > bin/ssh <<EOF
           #!/bin/sh
+          echo probe >> "$d/calls"
           exec /usr/bin/ssh -F "$d/config" "\$@"
           EOF
           chmod 700 bin/ssh
@@ -162,6 +163,20 @@ jobs:
           find('beta')
           print('Connected:',words()[:32])
           print('PASS Connect discovered alpha and beta',flush=True)
+          def probes():
+              return len(open("calls").readlines())
+          x('mousemove',735,780)
+          time.sleep(.5)
+          n=probes()
+          from PIL import ImageChops
+          def panel():
+              return ImageGrab.grab(bbox=(10,388,760,640))
+          ref=panel()
+          for _ in range(48):
+              time.sleep(.1)
+              assert not ImageChops.difference(ref,panel()).getbbox(), 'host panel changed during background poll'
+          assert probes()>n
+          print('PASS routine refresh had no visible changes',flush=True)
           assert not out('tmux',*clients)
           for attempt in range(3):
               press('preview')
@@ -182,9 +197,50 @@ jobs:
           x('key','Return')
           check(['capture-pane','-p','-t',target],lambda s:'typedproof' in s.splitlines())
           print('PASS embedded input on '+target,flush=True)
+          def clipboard():
+              time.sleep(.5)
+              return out('timeout','4','xclip','-selection','clipboard','-out')
+          time.sleep(.6)
+          print('Terminal:',words()[:45],flush=True)
+          press('screen')
+          assert 'typedproof' in clipboard()
+          print('PASS Copy screen reached X11 clipboard',flush=True)
+          y=max(b for t,a,b in words() if t=='typedproof')
+          x('mousemove',19,y)
+          x('mousedown','1')
+          time.sleep(.20)
+          for a in (42,73,120,160):
+              x('mousemove',a,y)
+              time.sleep(.13)
+          x('mouseup','1')
+          time.sleep(.4)
+          press('selection')
+          picked=clipboard()
+          assert picked=='typedproof',repr(picked)
+          print('PASS Copy selection only copied selected output',flush=True)
+          sp.run(['xclip','-selection','clipboard'],input=b'reset',check=True)
+          x('key','ctrl+shift+c')
+          assert clipboard()=='typedproof'
+          print('PASS Ctrl+Shift+C',flush=True)
           press('detach')
           check(clients,lambda s:not s)
           print('PASS embedded detach',flush=True)
+          target=attach('open')
+          # Switch back to Sessions while keeping the remote terminal attached.
+          click(48,61)
+          press('disconnect')
+          check(clients,lambda s:not s)
+          find('reconnect')
+          n=probes()
+          time.sleep(5)
+          assert probes()==n
+          assert len(out('tmux','list-sessions','-F','#{session_name}').splitlines())==2
+          print('PASS Disconnect stopped polling and detached the embedded client without killing sessions',flush=True)
+          press('reconnect')
+          find('alpha')
+          find('beta')
+          assert probes()>n
+          print('PASS Reconnect found both sessions',flush=True)
           target=attach('external')
           print('PASS external client on '+target,flush=True)
           from Xlib import display,protocol
