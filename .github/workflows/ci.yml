@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out the exact event commit
@@ -23,7 +23,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tmux libwayland-dev libxkbcommon-dev libgl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y tmux libwayland-dev libxkbcommon-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool
       - name: macOS dependencies
         if: runner.os == 'macOS'
         run: command -v tmux || brew install tmux
@@ -33,6 +33,25 @@ jobs:
       - run: cargo build --release
       - name: Package preview
         run: sh scripts/package.sh
+      - name: Check packaged Linux glibc requirements and open the desktop window
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xzf dist/muxroost-Linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          binary="$RUNNER_TEMP/muxroost-Linux-x86_64/muxroost"
+          getconf GNU_LIBC_VERSION
+          required=$(readelf -W --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Highest required symbol version $required"
+          test -n "$required"
+          dpkg --compare-versions "${required#GLIBC_}" le 2.39
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a bash -eu -c '
+            "$1" &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            timeout 30 xdotool search --sync --onlyvisible --name MuxRoost
+            kill -0 "$pid"
+          ' bash "$binary"
       - uses: actions/upload-artifact@v6
         with:
           name: muxroost-${{ matrix.os }}
