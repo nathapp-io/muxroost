@@ -64,7 +64,7 @@ pub fn hint(status: &str) -> &'static str {
         "SSH authentication failed" => "Background checks cannot prompt for passwords. Check your SSH agent and key for this host.",
         "Unknown SSH host" => "Check the alias in ~/.ssh/config or enter a hostname.",
         "SSH connection refused" => "Check the SSH port and whether the server accepts connections.",
-        "Remote tmux not found" => "SSH reached the host. Check that tmux is installed and on the non-interactive shell PATH.",
+        "Remote tmux not found" => "SSH reached the host. Run command -v tmux on the server. Install tmux if missing, or set tmux_path in the host config.",
         "Unexpected inventory" => "Unexpected output from the remote shell. Check startup messages and the tmux version.",
         "No server" => "SSH connected. No sessions on this socket. Start one or check your tmux socket name.",
         "SSH timed out" | "SSH connection failed" => "Check the network, VPN or jump host and test SSH in a terminal.",
