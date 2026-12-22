@@ -1,7 +1,8 @@
 # Copy to muxroost.toml. Only add SSH aliases you trust.
-terminal = "xterm" # Linux executable supporting -e. macOS uses Terminal.app.
+# terminal = "xterm" # Linux executable supporting -e. macOS uses Terminal.app.
 [[hosts]]
 alias = "dev-box"
+# tmux_path = "/custom/tools/tmux" # Optional absolute path on the remote host
 # socket = "work" # Optional tmux -L name
 [[hosts]]
 alias = "build"

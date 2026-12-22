@@ -8,7 +8,7 @@ Manage tmux sessions across SSH hosts from a small Linux or macOS desktop window
 
 Install stable Rust with Cargo and the system OpenSSH client. On Ubuntu install the native build dependencies with `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev`. On macOS install Xcode Command Line Tools.
 
-Configure a trusted OpenSSH alias and verify connectivity in a terminal first. The remote account needs tmux on its non-interactive PATH. Use a test host for initial trials.
+Configure a trusted OpenSSH alias and verify connectivity in a terminal first. The remote account needs tmux installed. MuxRoost checks the remote PATH first and adds common Homebrew, system, Snap and per-user locations for each tmux invocation. For other installations, set `tmux_path` in the appropriate `[[hosts]]` block to the absolute path returned by `command -v tmux` in an interactive session. Paths must end in `/tmux` and contain no spaces or shell syntax. Use a test host for initial trials.
 
 ```sh
 git clone git@github.com:nathapp-io/muxroost.git
