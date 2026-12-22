@@ -1,4 +1,4 @@
-name: Clipboard and host lifecycle test
+name: Drive both desktop builds and verify Chrome focus
 on: [push]
 permissions:
   actions: read
@@ -12,6 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - version: installed
+            run: 51048861384
           - version: new
             run: 51097671320
     steps:
@@ -21,7 +23,7 @@ jobs:
           run-id: ${{ matrix.run }}
           name: muxroost-ubuntu-24.04
           path: art
-      - run: sudo apt-get update && sudo apt-get install -y tmux zsh openssh-server xvfb xterm xauth xdotool xclip python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg tmux zsh openssh-server xvfb xterm xauth xdotool xclip python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
       - name: Exercise packaged desktop over SSH
         env:
           VERSION: ${{ matrix.version }}
@@ -165,18 +167,53 @@ jobs:
           print('PASS Connect discovered alpha and beta',flush=True)
           def probes():
               return len(open("calls").readlines())
-          x('mousemove',735,780)
-          time.sleep(.5)
-          n=probes()
-          from PIL import ImageChops
-          def panel():
-              return ImageGrab.grab(bbox=(10,388,760,640))
-          ref=panel()
-          for _ in range(48):
+          def clipboard():
+              time.sleep(.5)
+              return out('timeout','4','xclip','-selection','clipboard','-out')
+          # Offline browser input, with a real foreground window on the test display.
+          page=os.path.abspath('focus.html')
+          open(page,'w').write('<title>FocusTrial</title><textarea autofocus style="font-size:24px;width:95%;height:90vh;"></textarea>')
+          browser=sp.Popen(['google-chrome','--user-data-dir='+os.path.abspath('profile'),'--disable-background-networking','--no-first-run','--no-default-browser-check','--disable-sync','--window-size=500,550','--window-position=775,10','--app=file://'+page],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+          bwin=out('timeout','25','xdotool','search','--sync','--onlyvisible','--name','FocusTrial').splitlines()[0]
+          x('windowmove',bwin,775,10)
+          x('windowraise',bwin)
+          x('windowfocus',bwin)
+          time.sleep(1)
+          click(920,190)
+          x('type','--delay','90','Chrome keeps focus')
+          before=probes()
+          for i in range(45):
               time.sleep(.1)
-              assert not ImageChops.difference(ref,panel()).getbbox(), 'host panel changed during background poll'
-          assert probes()>n
-          print('PASS routine refresh had no visible changes',flush=True)
+              assert x('getwindowfocus')==bwin, 'Focus left Chrome'
+          assert probes()>before
+          x('type','--delay','90',' during refresh')
+          x('key','ctrl+a')
+          x('key','ctrl+c')
+          assert clipboard()=='Chrome keeps focus during refresh'
+          print('PASS Chrome kept keyboard focus and received text across a polling cycle',flush=True)
+          x('windowraise',win)
+          x('windowfocus',win)
+          click(50,30)
+          time.sleep(.5)
+          assert 'WIDTH=210' in x('getwindowgeometry','--shell',win)
+          click(50,30)
+          x('windowsize',win,760,790)
+          time.sleep(.8)
+          find('alpha')
+          print('PASS collapse to mini and restore',flush=True)
+          if sys.argv[1]=='new':
+              x('mousemove',735,780)
+              time.sleep(.5)
+              n=probes()
+              from PIL import ImageChops
+              def panel():
+                  return ImageGrab.grab(bbox=(10,388,760,640))
+              ref=panel()
+              for _ in range(48):
+                  time.sleep(.1)
+                  assert not ImageChops.difference(ref,panel()).getbbox(), 'host panel changed during background poll'
+              assert probes()>n
+              print('PASS routine refresh had no visible changes',flush=True)
           assert not out('tmux',*clients)
           for attempt in range(3):
               press('preview')
@@ -187,7 +224,7 @@ jobs:
                   if attempt==2:raise
           assert not out('tmux',*clients)
           print('PASS preview read readytest without attachment',flush=True)
-          if sys.argv[1]=='new':
+          if True:
               press('dismiss')
           else:
               press('clear')
@@ -197,50 +234,53 @@ jobs:
           x('key','Return')
           check(['capture-pane','-p','-t',target],lambda s:'typedproof' in s.splitlines())
           print('PASS embedded input on '+target,flush=True)
-          def clipboard():
-              time.sleep(.5)
-              return out('timeout','4','xclip','-selection','clipboard','-out')
-          time.sleep(.6)
-          print('Terminal:',words()[:45],flush=True)
-          press('screen')
-          assert 'typedproof' in clipboard()
-          print('PASS Copy screen reached X11 clipboard',flush=True)
-          y=max(b for t,a,b in words() if t=='typedproof')
-          x('mousemove',19,y)
-          x('mousedown','1')
-          time.sleep(.20)
-          for a in (42,73,120,160):
-              x('mousemove',a,y)
-              time.sleep(.13)
-          x('mouseup','1')
-          time.sleep(.4)
-          press('selection')
-          picked=clipboard()
-          assert picked=='typedproof',repr(picked)
-          print('PASS Copy selection only copied selected output',flush=True)
-          sp.run(['xclip','-selection','clipboard'],input=b'reset',check=True)
-          x('key','ctrl+shift+c')
-          assert clipboard()=='typedproof'
-          print('PASS Ctrl+Shift+C',flush=True)
+          
+          if sys.argv[1]=='new':
+              time.sleep(.6)
+              print('Terminal:',words()[:45],flush=True)
+              press('screen')
+              assert 'typedproof' in clipboard()
+              print('PASS Copy screen reached X11 clipboard',flush=True)
+              y=max(b for t,a,b in words() if t=='typedproof')
+              x('mousemove',19,y)
+              x('mousedown','1')
+              time.sleep(.20)
+              for a in (42,73,120,160):
+                  x('mousemove',a,y)
+                  time.sleep(.13)
+              x('mouseup','1')
+              time.sleep(.4)
+              press('selection')
+              picked=clipboard()
+              assert picked=='typedproof',repr(picked)
+              print('PASS Copy selection only copied selected output',flush=True)
+              sp.run(['xclip','-selection','clipboard'],input=b'reset',check=True)
+              x('key','ctrl+shift+c')
+              assert clipboard()=='typedproof'
+              print('PASS Ctrl+Shift+C',flush=True)
+          else:
+              assert not any(t in ('selection','screen') for t,_,_ in words())
+              print('PASS confirmed earlier build lacks copy controls',flush=True)
           press('detach')
           check(clients,lambda s:not s)
           print('PASS embedded detach',flush=True)
-          target=attach('open')
-          # Switch back to Sessions while keeping the remote terminal attached.
-          click(48,61)
-          press('disconnect')
-          check(clients,lambda s:not s)
-          find('reconnect')
-          n=probes()
-          time.sleep(5)
-          assert probes()==n
-          assert len(out('tmux','list-sessions','-F','#{session_name}').splitlines())==2
-          print('PASS Disconnect stopped polling and detached the embedded client without killing sessions',flush=True)
-          press('reconnect')
-          find('alpha')
-          find('beta')
-          assert probes()>n
-          print('PASS Reconnect found both sessions',flush=True)
+          if sys.argv[1]=='new':
+              target=attach('open')
+              # Switch back to Sessions while keeping the remote terminal attached.
+              click(48,61)
+              press('disconnect')
+              check(clients,lambda s:not s)
+              find('reconnect')
+              n=probes()
+              time.sleep(5)
+              assert probes()==n
+              assert len(out('tmux','list-sessions','-F','#{session_name}').splitlines())==2
+              print('PASS Disconnect stopped polling and detached the embedded client without killing sessions',flush=True)
+              press('reconnect')
+              find('alpha')
+              find('beta')
+              assert probes()>n
+              print('PASS Reconnect found both sessions',flush=True)
           target=attach('external')
           print('PASS external client on '+target,flush=True)
           from Xlib import display,protocol
@@ -263,6 +303,13 @@ jobs:
           timeout 180 xvfb-run -a -s "-screen 0 1280x1024x24" bash -eu -c '
             mkdir -p "$PWD/ui-home/.ssh"
             cp config "$PWD/ui-home/.ssh/config"
+            ffmpeg -nostdin -loglevel error -f x11grab -framerate 10 -video_size 1280x1024 -i "$DISPLAY" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -crf 24 "$GITHUB_WORKSPACE/desktop.mp4" &
+            recorder=$!
+            finish_recording() {
+              kill -INT "$recorder" || true
+              wait "$recorder" || true
+            }
+            trap finish_recording EXIT
             HOME="$PWD/ui-home" "$1" &
             pid=$!
             /usr/bin/python3 -u ui.py "$2"
@@ -272,5 +319,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: connection-form
-          path: form.png
+          name: desktop-${{ matrix.version }}
+          path: |
+            desktop.mp4
+            form.png
