@@ -13,7 +13,7 @@ jobs:
       matrix:
         include:
           - version: new
-            run: 51104946283
+            run: 51106949654
     steps:
       - uses: actions/download-artifact@v5
         with:
@@ -136,7 +136,10 @@ jobs:
           clients=['list-clients','-F','#{session_name}']
           def attach(label):
               for attempt in range(3):
-                  press(label)
+                  if label=='open':
+                      a,b=find('external')
+                      click(a-102,b)
+                  else:press(label)
                   try:
                       return check(clients,lambda s:s in ('alpha','beta'),3)
                   except RuntimeError:pass
@@ -172,7 +175,21 @@ jobs:
               return out('timeout','4','xclip','-selection','clipboard','-out')
           # Offline browser input, with a real foreground window on the test display.
           page=os.path.abspath('focus.html')
-          open(page,'w').write('<title>FocusTrial</title><textarea autofocus style="font-size:24px;width:95%;height:90vh;"></textarea>')
+          open(page,'w').write("""<title>FocusTrial</title><textarea autofocus style="font-size:24px;width:95%;height:45vh;"></textarea>
+          <video muted autoplay width="400" height="180"></video>
+          <script>
+          const canvas=document.createElement('canvas'), video=document.querySelector('video');
+          canvas.width=400;canvas.height=180;
+          const ctx=canvas.getContext('2d');
+          setInterval(()=>{
+            ctx.fillStyle='#14212a';ctx.fillRect(0,0,400,180);ctx.fillStyle='#70e0c3';
+            ctx.font='20px sans-serif';ctx.fillText('Chrome playback check',30,50);
+            ctx.fillRect(performance.now()/10%365,105,35,35);
+          },40);
+          video.srcObject=canvas.captureStream(25);
+          function frame(now,meta){document.title='FocusTrial '+meta.presentedFrames; video.requestVideoFrameCallback(frame)}
+          video.requestVideoFrameCallback(frame);
+          </script>""")
           browser=sp.Popen(['google-chrome','--user-data-dir='+os.path.abspath('profile'),'--disable-background-networking','--no-first-run','--no-default-browser-check','--disable-sync','--window-size=500,550','--window-position=775,10','--app=file://'+page],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
           bwin=out('timeout','25','xdotool','search','--sync','--onlyvisible','--name','FocusTrial').splitlines()[0]
           x('windowmove',bwin,775,10)
@@ -181,11 +198,16 @@ jobs:
           time.sleep(1)
           click(920,190)
           x('type','--delay','90','Chrome keeps focus')
+          def frames():
+              return int(re.search(r'FocusTrial (\d+)',x('getwindowname',bwin)).group(1))
+          start_frame=frames()
           before=probes()
           for i in range(45):
               time.sleep(.1)
               assert x('getwindowfocus')==bwin, 'Focus left Chrome'
           assert probes()>before
+          assert frames()>start_frame+15
+          print('PASS Chrome presented video frames across polling',flush=True)
           x('type','--delay','90',' during refresh')
           x('key','ctrl+a')
           x('key','ctrl+c')
@@ -207,7 +229,7 @@ jobs:
               n=probes()
               from PIL import ImageChops
               def panel():
-                  return ImageGrab.grab(bbox=(10,340,760,458))
+                  return ImageGrab.grab(bbox=(10,212,760,445))
               ref=panel()
               for _ in range(120):
                   time.sleep(.1)
@@ -293,7 +315,7 @@ jobs:
               assert probes()>n
               print('PASS Reconnect found both sessions',flush=True)
           # Use a local server alongside the SSH host. Both intentionally share session names.
-          press('add')
+          press('addhost|add')
           press('local')
           time.sleep(.4)
           print('Local form:',words()[:25])
@@ -312,7 +334,7 @@ jobs:
           find('alpha')
           find('beta')
           print('PASS local tmux alongside SSH')
-          press('all')
+          press('allhosts|all')
           find('computer')
           find('runner127001')
           print('PASS all-host view')
