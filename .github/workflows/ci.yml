@@ -90,7 +90,7 @@ jobs:
           def words():
               im=ImageGrab.grab(bbox=(10,10,770,800))
               im=ImageOps.invert(im.convert('L')).resize((2280,2370))
-              im.point(lambda p: 255 if p>150 else 0).save('screen.png')
+              im.point(lambda p: 255 if p>162 else 0).save('screen.png')
               data=out('tesseract','screen.png','stdout','--psm','6','tsv')+'\n'+out('tesseract','screen.png','stdout','--psm','11','tsv').partition('\n')[2]
               return [(re.sub('[^a-z0-9]','',r['text'].lower()),int(r['left'])//3+10+int(r['width'])//6,int(r['top'])//3+10+int(r['height'])//6) for r in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if r['text'].strip()]
           def find(pattern, wait=18):
@@ -109,6 +109,7 @@ jobs:
               time.sleep(.45)
           def press(label):
               click(*find(label))
+              x('mousemove',730,740)
           def check(cmd,expected,seconds=10):
               end=time.time()+seconds
               while time.time()<end:
@@ -124,19 +125,14 @@ jobs:
                       return check(clients,lambda s:s in ('alpha','beta'),3)
                   except RuntimeError:pass
               raise RuntimeError('No attached client for '+label)
-          print('Initial view:',words())
-          if sys.argv[1]=='new':
-              a,b=find('devbox|eg|dev|box|devb0x')
-              click(a,b)
-              x('type','--delay','100','looptest')
-              x('key','Return')
-          else:
-              a,b=find('trusted|alias')
-              click(a,b)
-              x('type','--delay','100','looptest')
-              click(270,b)
+          y=160 if sys.argv[1]=='new' else 68
+          click(145,y)
+          x('type','--delay','100','looptest')
+          time.sleep(.25)
+          click(260,y)
           find('alpha')
           find('beta')
+          print('Connected:',words()[:32])
           print('PASS Connect discovered alpha and beta',flush=True)
           assert not out('tmux',*clients)
           for attempt in range(3):
