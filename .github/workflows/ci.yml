@@ -90,15 +90,15 @@ jobs:
           def words():
               im=ImageGrab.grab(bbox=(10,10,770,800))
               im=ImageOps.invert(im.convert('L')).resize((2280,2370))
-              im.save('screen.png')
-              data=out('tesseract','screen.png','stdout','--psm','11','tsv')
+              im.point(lambda p: 255 if p>150 else 0).save('screen.png')
+              data=out('tesseract','screen.png','stdout','--psm','6','tsv')+'\n'+out('tesseract','screen.png','stdout','--psm','11','tsv').partition('\n')[2]
               return [(re.sub('[^a-z0-9]','',r['text'].lower()),int(r['left'])//3+10+int(r['width'])//6,int(r['top'])//3+10+int(r['height'])//6) for r in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if r['text'].strip()]
           def find(pattern, wait=18):
               end=time.time()+wait
               while time.time()<end:
                   ws=words()
                   for t,a,b in ws:
-                      if re.fullmatch(pattern,t):return a,b
+                      if re.fullmatch(pattern,t) or (len(pattern)>3 and pattern in t):return a,b
                   time.sleep(.35)
               print("Screen words:",ws,flush=True)
               raise RuntimeError('Missing '+pattern)
@@ -124,10 +124,17 @@ jobs:
                       return check(clients,lambda s:s in ('alpha','beta'),3)
                   except RuntimeError:pass
               raise RuntimeError('No attached client for '+label)
-          a,b=find("connect")
-          click(a-110,b)
-          x('type','--delay','110','looptest')
-          click(a,b)
+          print('Initial view:',words())
+          if sys.argv[1]=='new':
+              a,b=find('devbox|eg|dev|box|devb0x')
+              click(a,b)
+              x('type','--delay','100','looptest')
+              x('key','Return')
+          else:
+              a,b=find('trusted|alias')
+              click(a,b)
+              x('type','--delay','100','looptest')
+              click(270,b)
           find('alpha')
           find('beta')
           print('PASS Connect discovered alpha and beta',flush=True)
