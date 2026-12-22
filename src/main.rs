@@ -14,7 +14,7 @@ enum Task { Poll, Preview(Pane), Create(Option<Pane>) }
 struct Reply { id:usize, rows:Result<Vec<Pane>,String>, message:Option<String> }
 struct App {
     runtime:tokio::runtime::Runtime, tx:mpsc::Sender<Reply>, rx:mpsc::Receiver<Reply>,
-    servers:Vec<Server>, terminal:String, text:String, alias:String, filter:String, aliases:Vec<String>,
+    servers:Vec<Server>, terminal:String, text:String, alias:String, username:String, filter:String, aliases:Vec<String>,
     quiet:bool, pinned:bool, mini:bool, tabs:Vec<Tab>, selected:Option<usize>,
 }
 impl App {
@@ -27,18 +27,22 @@ impl App {
             None=>Config::default()
         };
         let mut app=Self{runtime:tokio::runtime::Runtime::new().unwrap(),tx,rx,servers:vec![],
-            terminal:config.terminal.unwrap_or_else(connect::default_terminal),text,alias:String::new(),aliases:connect::aliases(),filter:String::new(),
+            terminal:config.terminal.unwrap_or_else(connect::default_terminal),text,alias:String::new(),username:String::new(),aliases:connect::aliases(),filter:String::new(),
             quiet:true,pinned:false,mini:false,tabs:vec![],selected:None};
         for h in config.hosts{app.add(h);}
         app
     }
-    fn add(&mut self,host:Host){
+    fn add(&mut self,mut host:Host){
         if host.tmux_path.as_deref().is_some_and(|p| !remote::valid_tmux_path(p)) {
             self.text="tmux_path must be an absolute executable path ending in /tmux, without spaces or shell syntax.".into();
             return;
         }
-        if !remote::destination(&host.alias) || host.socket.as_deref().is_some_and(|s|!valid(s)){
-            self.text="Use a simple SSH alias and socket name.".into();return;
+        host.alias = match remote::parse_destination(&host.alias, "") {
+            Ok(alias) => alias,
+            Err(message) => { self.text=message; return; }
+        };
+        if host.socket.as_deref().is_some_and(|s|!valid(s)){
+            self.text="Invalid tmux socket in config. Use a socket name such as work, or omit socket for the default server.".into();return;
         }
         if let Some(s)=self.servers.iter_mut().find(|s|s.host.alias==host.alias && s.host.socket==host.socket){
             s.paused=false;
@@ -87,7 +91,7 @@ impl App {
         egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.strong("Connect an SSH host");
-            ui.label("Choose a saved SSH alias or enter a hostname.");
+            ui.label("Enter a host, IP address or user@host.");
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
                 if !self.aliases.is_empty() {
@@ -95,20 +99,30 @@ impl App {
                         .selected_text("Saved hosts")
                         .show_ui(ui, |ui| {
                             for host in &self.aliases {
-                                ui.selectable_value(&mut self.alias,host.clone(),host.as_str());
+                                if ui.selectable_value(&mut self.alias,host.clone(),host.as_str()).clicked() {self.username.clear();}
                             }
                         });
                 }
                 let input=ui.add(egui::TextEdit::singleline(&mut self.alias)
-                    .hint_text("e.g. dev-box").desired_width(170.));
-                let enter=input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
+                    .hint_text("Host or user@host").desired_width(205.));
+                let user=ui.add(egui::TextEdit::singleline(&mut self.username)
+                    .hint_text("Username (optional)").desired_width(150.));
+                let enter=(input.lost_focus() || user.lost_focus()) && ui.input(|i|i.key_pressed(egui::Key::Enter));
                 let connect=egui::Button::new(egui::RichText::new(" Connect ").color(egui::Color32::BLACK)).fill(accent);
                 if ui.add_enabled(!self.alias.trim().is_empty(),connect).clicked() || enter {
-                    let alias=self.alias.trim().trim_start_matches("ssh ").trim().to_owned();
                     self.text.clear();
-                    self.add(Host{alias,socket:None,tmux_path:None});
+                    match remote::parse_destination(&self.alias, &self.username) {
+                        Ok(alias) => self.add(Host{alias,socket:None,tmux_path:None}),
+                        Err(message) => self.text=message,
+                    }
                 }
             });
+            if !self.alias.is_empty() {
+                match remote::parse_destination(&self.alias, &self.username) {
+                    Ok(target) => { ui.weak(format!("SSH destination   {target}")); }
+                    Err(reason) => { ui.colored_label(egui::Color32::LIGHT_RED,reason); }
+                }
+            }
         });
         if !self.text.is_empty(){
             ui.group(|ui|{
