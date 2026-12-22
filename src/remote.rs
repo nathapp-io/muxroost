@@ -227,7 +227,7 @@ impl Host {
                 ),
             )
             .await?;
-        let lines: Vec<_> = output.lines().collect();
+        let lines: Vec<_> = output.trim_end_matches(['\r', '\n']).lines().collect();
         Ok(lines[lines.len().saturating_sub(100)..]
             .join("\n")
             .chars()
