@@ -28,9 +28,11 @@ jobs:
         if: runner.os == 'macOS'
         run: command -v tmux || brew install tmux
       - run: rustup default stable
-      - run: cargo test --all-targets
+      - run: MUXROOST_DISPOSABLE=1 TMUX_TMPDIR="$(mktemp -d)" cargo test --all-targets --locked
+      - run: python3 -B tests/hooks.py
+      - run: node --check integrations/v1/muxroost.mjs
       - run: sh tests/tmux.sh
-      - run: cargo build --release
+      - run: cargo build --release --locked
       - name: Package preview
         run: sh scripts/package.sh
       - name: Check packaged Linux glibc requirements and open the desktop window
@@ -40,6 +42,11 @@ jobs:
           set -euo pipefail
           tar -xzf dist/muxroost-Linux-x86_64.tar.gz -C "$RUNNER_TEMP"
           binary="$RUNNER_TEMP/muxroost-Linux-x86_64/muxroost"
+          (cd dist && shasum -a 256 -c *.sha256)
+          mkdir -p "$RUNNER_TEMP/install-home"
+          HOME="$RUNNER_TEMP/install-home" XDG_DATA_HOME="$RUNNER_TEMP/install-data" sh "$RUNNER_TEMP/muxroost-Linux-x86_64/install.sh"
+          cmp "$binary" "$RUNNER_TEMP/install-home/.local/bin/muxroost"
+          test -f "$RUNNER_TEMP/install-data/applications/muxroost.desktop"
           getconf GNU_LIBC_VERSION
           required=$(readelf -W --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           echo "Highest required symbol version $required"
@@ -55,4 +62,4 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: muxroost-${{ matrix.os }}
-          path: dist/*.tar.gz
+          path: dist/*tar.gz*

@@ -1,8 +1,10 @@
-# Copy to muxroost.toml. Only add SSH aliases you trust.
-# terminal = "xterm" # Linux executable supporting -e. macOS uses Terminal.app.
+# Copy to muxroost.toml and use only profiles you trust.
+# terminal = "xterm" # Linux executable supporting -e
 [[hosts]]
 alias = "dev-box"
-# tmux_path = "/custom/tools/tmux" # Optional absolute path on the remote host
 # socket = "work" # Optional tmux -L name
-[[hosts]]
-alias = "build"
+# tmux_path = "/custom/tools/tmux" # Optional absolute path on the remote host
+
+# Uncomment another entry to add local sessions at launch.
+# [[hosts]]
+# alias = ":local"

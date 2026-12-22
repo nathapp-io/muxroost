@@ -1,5 +1,5 @@
 use crate::remote::valid;
-use std::{env,fs,path::Path};
+use std::{env, fs, path::Path};
 
 pub fn default_terminal() -> String {
     if Path::new("/usr/bin/x-terminal-emulator").is_file() {
@@ -46,8 +46,10 @@ pub fn failure(stderr: &str, exit: Option<i32>) -> &'static str {
         "SSH connection refused"
     } else if e.contains("timed out") {
         "SSH timed out"
-    } else if e.contains("no server running") || e.contains("no sessions")
-        || (e.contains("connecting to") && e.contains("no such file")) {
+    } else if e.contains("no server running")
+        || e.contains("no sessions")
+        || (e.contains("connecting to") && e.contains("no such file"))
+    {
         "No server"
     } else if exit == Some(127) || (e.contains("tmux") && e.contains("not found")) {
         "Remote tmux not found"
@@ -78,13 +80,31 @@ mod tests {
     use super::*;
     #[test]
     fn only_literal_aliases() {
-        assert_eq!(parse_hosts("Host * !dev *.lan\nhost = build web # prod\nHost web\n HostName private"), ["build","web"]);
+        assert_eq!(
+            parse_hosts("Host * !dev *.lan\nhost = build web # prod\nHost web\n HostName private"),
+            ["build", "web"]
+        );
     }
     #[test]
     fn distinguish_ssh_from_tmux() {
-        assert_eq!(failure("Permission denied (publickey)",Some(255)), "SSH authentication failed");
-        assert_eq!(failure("Host key verification failed.",Some(255)), "SSH host key unverified");
-        assert_eq!(failure("error connecting to /tmp/test (No such file or directory)",Some(1)), "No server");
-        assert_eq!(failure("bash: tmux: command not found",Some(127)), "Remote tmux not found");
+        assert_eq!(
+            failure("Permission denied (publickey)", Some(255)),
+            "SSH authentication failed"
+        );
+        assert_eq!(
+            failure("Host key verification failed.", Some(255)),
+            "SSH host key unverified"
+        );
+        assert_eq!(
+            failure(
+                "error connecting to /tmp/test (No such file or directory)",
+                Some(1)
+            ),
+            "No server"
+        );
+        assert_eq!(
+            failure("bash: tmux: command not found", Some(127)),
+            "Remote tmux not found"
+        );
     }
 }
