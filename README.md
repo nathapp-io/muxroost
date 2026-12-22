@@ -20,7 +20,7 @@ Use a separate test tmux server for development. Never post real terminal conten
 
 ## Using the prototype
 
-Start with `cargo run` and enter a trusted SSH alias, or copy [example.toml](example.toml) to `muxroost.toml`, edit the hosts, and run `cargo run -- muxroost.toml`. Only load a configuration you trust. The Linux terminal setting names an executable with an xterm-compatible `-e` option. macOS uses Terminal.app.
+Start with `cargo run` and choose a literal alias from `~/.ssh/config` under **Saved hosts**, or enter a trusted SSH alias or `user@host`, or copy [example.toml](example.toml) to `muxroost.toml`, edit the hosts, and run `cargo run -- muxroost.toml`. Only load a configuration you trust. On Linux the default is `/usr/bin/x-terminal-emulator` when available, with `xterm` as fallback. The Linux terminal setting names an executable with an xterm-compatible `-e` option. macOS uses Terminal.app.
 
 - Click **MuxRoost** to collapse or expand the panel. **Pin** requests always-on-top where supported. Use normal minimize for unobstructed video.
 - **Preview** reads a snapshot. **Open here** attaches an interactive tab. **External** opens a separate client. Both attach to the session, which can affect the layout and active window across clients.
@@ -30,3 +30,8 @@ Start with `cargo run` and enter a trusted SSH alias, or copy [example.toml](exa
 The first embedded renderer shows plain text and a cursor, with basic keys and single-line paste. Use an external terminal for complex interactive work. A pane without an explicit status has no inferred completion.
 
 [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Milestones](https://github.com/nathapp-io/muxroost/milestones) · [CI](https://github.com/nathapp-io/muxroost/actions) · [Contributing](CONTRIBUTING.md)
+
+
+## Troubleshooting connections
+
+**Connected** lists panes. **Connected · no sessions** means SSH reached the host but found no server on the selected socket. Check the socket before creating new work. On failure, expand **Connection details** locally and use **Copy diagnostic command** to test the non-interactive login in a terminal. Keep the output private. Verify the host fingerprint independently if prompted. Password-only connections cannot complete background polling. Use **Retry** after resolving the error. The saved host picker reads literal Host entries in the main config. Enter aliases from Include files manually.

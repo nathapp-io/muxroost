@@ -1,3 +1,4 @@
+mod connect;
 mod alerts;
 mod remote;
 mod terminal;
@@ -7,13 +8,13 @@ use std::{sync::mpsc, time::{Instant,Duration}};
 use terminal::Tab;
 
 struct Server {
-    alerts:alerts::Alerts, host: Host, panes: Vec<Pane>, status:String, next:Instant, busy:bool, paused:bool,
+    alerts:alerts::Alerts, host: Host, panes: Vec<Pane>, status:String, details:String, next:Instant, busy:bool, paused:bool,
 }
 enum Task { Poll, Preview(Pane), Create(Option<Pane>) }
 struct Reply { id:usize, rows:Result<Vec<Pane>,String>, message:Option<String> }
 struct App {
     runtime:tokio::runtime::Runtime, tx:mpsc::Sender<Reply>, rx:mpsc::Receiver<Reply>,
-    servers:Vec<Server>, terminal:String, text:String, alias:String, filter:String,
+    servers:Vec<Server>, terminal:String, text:String, alias:String, filter:String, aliases:Vec<String>,
     quiet:bool, pinned:bool, mini:bool, tabs:Vec<Tab>, selected:Option<usize>,
 }
 impl App {
@@ -26,17 +27,21 @@ impl App {
             None=>Config::default()
         };
         let mut app=Self{runtime:tokio::runtime::Runtime::new().unwrap(),tx,rx,servers:vec![],
-            terminal:config.terminal.unwrap_or_else(||"xterm".into()),text,alias:String::new(),filter:String::new(),
+            terminal:config.terminal.unwrap_or_else(connect::default_terminal),text,alias:String::new(),aliases:connect::aliases(),filter:String::new(),
             quiet:true,pinned:false,mini:false,tabs:vec![],selected:None};
         for h in config.hosts{app.add(h);}
         app
     }
     fn add(&mut self,host:Host){
-        if !valid(&host.alias) || host.socket.as_deref().is_some_and(|s|!valid(s)){
+        if !remote::destination(&host.alias) || host.socket.as_deref().is_some_and(|s|!valid(s)){
             self.text="Use a simple SSH alias and socket name.".into();return;
         }
-        if self.servers.iter().any(|s|s.host.alias==host.alias && s.host.socket==host.socket){return;}
-        self.servers.push(Server{alerts:Default::default(),host,panes:vec![],status:"Connecting".into(),next:Instant::now(),busy:false,paused:false});
+        if let Some(s)=self.servers.iter_mut().find(|s|s.host.alias==host.alias && s.host.socket==host.socket){
+            s.paused=false;
+            s.next=Instant::now();
+            return;
+        }
+        self.servers.push(Server{alerts:Default::default(),host,panes:vec![],status:"Connecting".into(),details:String::new(),next:Instant::now(),busy:false,paused:false});
     }
     fn start(&mut self,id:usize,task:Task,ctx:&egui::Context){
         let s=&mut self.servers[id];
@@ -73,26 +78,93 @@ impl App {
         });
     }
     fn dashboard(&mut self,ui:&mut egui::Ui){
-        ui.horizontal(|ui|{
-            ui.checkbox(&mut self.quiet, "Quiet");ui.label("SSH");
-            ui.add(egui::TextEdit::singleline(&mut self.alias).hint_text("Trusted alias").desired_width(120.));
-            if ui.button("Connect").clicked(){let alias=std::mem::take(&mut self.alias); self.add(Host{alias,socket:None});}
-        });
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter sessions"));
-        let mut work=None;
-        for (id,s) in self.servers.iter_mut().enumerate(){
-            ui.separator();
-            let host=format!("{} / {}",s.host.alias,s.host.socket.as_deref().unwrap_or("default"));
-            ui.strong(&host);
-            ui.horizontal_wrapped(|ui|{
-                ui.label(&s.status);
-                if s.busy{ui.spinner();}else{
-                    if ui.button("Reconnect").clicked(){s.paused=false;s.next=Instant::now();}
-                    if matches!(s.status.as_str(),"Online"|"No server") && ui.button("+ Session").clicked(){
-                        work=Some((id,Task::Create(None)));
-                    }
+        let accent = egui::Color32::from_rgb(91,210,189);
+        ui.add_space(6.);
+        egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong("Connect an SSH host");
+            ui.label("Choose a saved SSH alias or enter a hostname.");
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                if !self.aliases.is_empty() {
+                    egui::ComboBox::from_id_salt("ssh_hosts")
+                        .selected_text("Saved hosts")
+                        .show_ui(ui, |ui| {
+                            for host in &self.aliases {
+                                ui.selectable_value(&mut self.alias,host.clone(),host.as_str());
+                            }
+                        });
+                }
+                let input=ui.add(egui::TextEdit::singleline(&mut self.alias)
+                    .hint_text("e.g. dev-box").desired_width(170.));
+                let enter=input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
+                let connect=egui::Button::new(egui::RichText::new(" Connect ").color(egui::Color32::BLACK)).fill(accent);
+                if ui.add_enabled(!self.alias.trim().is_empty(),connect).clicked() || enter {
+                    let alias=self.alias.trim().trim_start_matches("ssh ").trim().to_owned();
+                    self.text.clear();
+                    self.add(Host{alias,socket:None});
                 }
             });
+        });
+        if !self.text.is_empty(){
+            ui.group(|ui|{
+                if ui.button("Dismiss").clicked(){self.text.clear();}
+                egui::ScrollArea::both().id_salt("preview").max_height(180.).show(ui, |ui|{
+                    ui.monospace(&self.text);
+                });
+            });
+        }
+        if self.servers.is_empty() {
+            ui.add_space(22.);
+            ui.heading("No hosts connected");
+            ui.label("Use the same alias you use after ssh. MuxRoost checks for existing tmux sessions without attaching.");
+            ui.weak("Background SSH requires a verified host key and a login that works without prompts.");
+            return;
+        }
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui|{
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter sessions").desired_width(200.));
+            ui.checkbox(&mut self.quiet, "Quiet mode");
+        });
+        let mut work=None;
+        for (id,s) in self.servers.iter_mut().enumerate(){
+            ui.add_space(8.);
+            ui.separator();
+            let host=format!("{} / {}",s.host.alias,s.host.socket.as_deref().unwrap_or("default"));
+            let connected=matches!(s.status.as_str(),"Online"|"No server");
+            let waiting=s.status=="Connecting";
+            ui.horizontal_wrapped(|ui|{
+                ui.heading(&host);
+                let color=if connected {accent} else if waiting {egui::Color32::GRAY} else {egui::Color32::LIGHT_RED};
+                let state=match s.status.as_str(){
+                    "Online"=>format!("Connected · {} panes",s.panes.len()),
+                    "No server"=>"Connected · no sessions".into(),
+                    other=>other.to_string(),
+                };
+                ui.colored_label(color,state);
+                if s.busy {ui.spinner();}
+            });
+            let hint=connect::hint(&s.status);
+            if !hint.is_empty(){ui.label(hint);}
+            ui.horizontal_wrapped(|ui|{
+                if !waiting && ui.add_enabled(!s.busy,egui::Button::new(if connected{"Refresh"}else{"Retry"})).clicked(){
+                    s.paused=false;
+                    s.next=Instant::now();
+                    if !connected {s.status="Connecting".into();s.details.clear();}
+                }
+                if connected && ui.add_enabled(!s.busy,egui::Button::new("+ Session")).clicked(){
+                    work=Some((id,Task::Create(None)));
+                }
+                if !waiting && ui.button("Copy diagnostic command").clicked(){
+                    ui.ctx().copy_text(format!("ssh -T -oRemoteCommand=none -oBatchMode=yes -oStrictHostKeyChecking=yes -- {} '{} list-sessions -F \"#{{session_id}}\"'",s.host.alias,s.host.base()));
+                }
+            });
+            if !s.details.is_empty(){
+                ui.push_id(id,|ui|ui.collapsing("Connection details",|ui|{
+                    ui.weak("May include private server information. Only shown locally.");
+                    ui.monospace(&s.details);
+                }));
+            }
             for p in &s.panes{
                 let name=format!("{} · ${} @{} %{}",p.title,p.session,p.window,p.pane);
                 if !name.to_lowercase().contains(&self.filter.to_lowercase()){continue;}
@@ -115,7 +187,7 @@ impl App {
             }
         }
         if let Some((id,task))=work{self.start(id,task,ui.ctx());}
-        if !self.text.is_empty(){ui.separator();if ui.button("Clear preview").clicked(){self.text.clear();}ui.monospace(&self.text);}
+
     }
 }
 impl eframe::App for App{
@@ -123,9 +195,16 @@ impl eframe::App for App{
         ctx.request_repaint_after(Duration::from_millis(500));
         while let Ok(r)=self.rx.try_recv(){
             let s=&mut self.servers[r.id];s.busy=false;
+            s.details.clear();
             s.status=match r.rows{
                 Ok(rows)=>{if s.alerts.update(&rows) && !self.quiet {alerts::notify();} s.panes=rows;"Online".into()}
-                Err(e)=>{s.panes.clear();s.paused=e.starts_with("Check SSH");self.text.clear();e}
+                Err(e)=>{
+                    s.panes.clear();
+                    let (reason, details) = e.split_once('\n').unwrap_or((e.as_str(), ""));
+                    s.details = details.to_owned();
+                    s.paused = !matches!(reason, "No server" | "SSH timed out" | "SSH connection failed");
+                    reason.to_owned()
+                }
             };
             s.next=Instant::now()+Duration::from_secs(if self.mini||s.status!="Online"{10}else{3});
             if let Some(m)=r.message{self.text=m;}
@@ -141,7 +220,7 @@ impl eframe::App for App{
                 if ui.button(format!("MuxRoost · {count}")).clicked(){
                     self.mini=!self.mini;
                     self.text.clear();
-                    ctx.send_viewport_cmd(Win::InnerSize(if self.mini{egui::vec2(210.,48.)}else{egui::vec2(540.,580.)}));
+                    ctx.send_viewport_cmd(Win::InnerSize(if self.mini{egui::vec2(210.,48.)}else{egui::vec2(610.,640.)}));
                 }
                 if ui.checkbox(&mut self.pinned,"Pin").changed(){
                     ctx.send_viewport_cmd(Win::WindowLevel(if self.pinned{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal}));
@@ -163,7 +242,11 @@ impl eframe::App for App{
 }
 fn main()->eframe::Result<()>{
     eframe::run_native("MuxRoost",eframe::NativeOptions{
-        viewport:egui::ViewportBuilder::default().with_inner_size([540.,580.]).with_active(false),
+        viewport:egui::ViewportBuilder::default().with_inner_size([610.,640.]).with_active(false),
         ..Default::default()
-    },Box::new(|_|Ok(Box::new(App::new()))))
+    },Box::new(|cc|{
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        cc.egui_ctx.style_mut(|style|{style.spacing.item_spacing=egui::vec2(9.,8.);style.spacing.button_padding=egui::vec2(9.,5.);});
+        Ok(Box::new(App::new()))
+    }))
 }
