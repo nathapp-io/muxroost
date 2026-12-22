@@ -27,6 +27,49 @@ pub fn external(h:&Host,p:&Pane,terminal:&str)->std::io::Result<()>{
     Ok(())
 }
 
+type Point = (usize, usize);
+
+#[derive(Clone, Copy, Default)]
+struct Selection {
+    anchor: Point,
+    end: Point,
+}
+
+impl Selection {
+    fn range(self, row: usize, width: usize) -> Option<std::ops::Range<usize>> {
+        let (start, end) = (self.anchor.min(self.end), self.anchor.max(self.end));
+        if row < start.0 || row > end.0 || start == end {
+            return None;
+        }
+        let left = if row == start.0 { start.1.min(width) } else { 0 };
+        let right = if row == end.0 { end.1.min(width) } else { width };
+        Some(left..right)
+    }
+
+    fn text(self, lines: &[String]) -> String {
+        lines.iter().enumerate().filter_map(|(row, line)| {
+            let range = self.range(row, line.chars().count())?;
+            Some(line.chars().skip(range.start).take(range.len()).collect::<String>())
+        }).collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_exact_selection_in_either_direction() {
+        let lines = ["outside".into(), "aβc".into(), "".into(), "some text".into()];
+        let a = (1, 1);
+        let b = (3, 4);
+        assert_eq!(Selection { anchor: a, end: b }.text(&lines), "βc\n\nsome");
+        assert_eq!(Selection { anchor: b, end: a }.text(&lines), "βc\n\nsome");
+        assert_eq!(Selection { anchor: a, end: (1, 2) }.text(&lines), "β");
+        assert_eq!(Selection::default().text(&lines), "");
+    }
+}
+
 pub struct Tab{
     pub name:String,
     master:Box<dyn MasterPty+Send>,
@@ -36,6 +79,9 @@ pub struct Tab{
     size:PtySize,
     closed:bool,
     scroll:usize,
+    selection: Selection,
+    selected_text: String,
+    copied_until: Option<std::time::Instant>,
 }
 impl Drop for Tab{
     fn drop(&mut self){
@@ -69,42 +115,117 @@ impl Tab{
         thread::spawn(move||{
             for bytes in rx { if writer.write_all(&bytes).is_err(){break;} }
         });
-        Some(Self{name,master:pair.master,child,screen,input,size,closed:false,scroll:0})
+        Some(Self{name,master:pair.master,child,screen,input,size,closed:false,scroll:0,
+            selection:Selection::default(),selected_text:String::new(),copied_until:None})
     }
     pub fn show(&mut self,ui:&mut egui::Ui,active:bool){
         if !matches!(self.child.try_wait(),Ok(None)){ self.closed=true; }
         if self.closed{ui.label("Disconnected. Close this tab and attach again.");}
+        let mut copy_selection = false;
+        let mut copy_screen = false;
+        ui.horizontal_wrapped(|ui| {
+            copy_selection = ui.add_enabled(!self.selected_text.is_empty(),
+                egui::Button::new("Copy selection")).clicked();
+            copy_screen = ui.button("Copy screen").clicked();
+            if self.copied_until.is_some_and(|t| t > std::time::Instant::now()) {
+                ui.label("Copied");
+            } else {
+                ui.weak(if cfg!(target_os = "macos") {
+                    "Drag to select · Cmd+C"
+                } else {
+                    "Drag to select · Ctrl+Shift+C"
+                });
+            }
+        });
         let font=egui::FontId::monospace(14.);
         let (cw,ch)=ui.fonts(|f|(f.glyph_width(&font,'M'),f.row_height(&font)));
         let cols=(ui.available_width()/cw).clamp(10.,300.) as u16;
         let rows=(ui.available_height()/ch).clamp(3.,150.) as u16;
-        let mut parser=self.screen.lock().unwrap();
+        let area = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(area, egui::Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::Text);
+        if response.hovered() {
+            let dy=ui.input(|i|i.raw_scroll_delta.y);
+            self.scroll=(self.scroll as f32+dy/ch).clamp(0.,1000.) as usize;
+            if dy != 0. { self.selection = Selection::default(); }
+        }
         if (rows,cols)!=(self.size.rows,self.size.cols){
             self.size.rows=rows; self.size.cols=cols;
             let _=self.master.resize(self.size);
-            parser.set_size(rows,cols);
+            self.screen.lock().unwrap().set_size(rows,cols);
+            self.selection = Selection::default();
         }
-        let area=ui.available_rect_before_wrap();
-        if ui.rect_contains_pointer(area){
-            let dy=ui.input(|i|i.raw_scroll_delta.y);
-            self.scroll=(self.scroll as f32+dy/ch).clamp(0.,1000.) as usize;
+        let (lines, (r,c), hide_cursor) = {
+            let mut parser = self.screen.lock().unwrap();
+            parser.set_scrollback(self.scroll);
+            let screen = parser.screen();
+            (screen.rows(0,cols).collect::<Vec<String>>(), screen.cursor_position(), screen.hide_cursor())
+        };
+        let point = |pos: egui::Pos2| {
+            let delta = pos - area.min;
+            let row = (delta.y / ch).floor().clamp(0., (rows-1) as f32) as usize;
+            let col = (delta.x / cw).round().clamp(0., cols as f32) as usize;
+            (row, col)
+        };
+        if response.clicked() {
+            self.selection = Selection::default();
         }
-        parser.set_scrollback(self.scroll);
-        let screen=parser.screen();
-        for (i,line) in screen.rows(0,cols).enumerate(){
-            ui.painter().text(area.min+egui::vec2(0.,i as f32*ch),egui::Align2::LEFT_TOP,line,font.clone(),egui::Color32::LIGHT_GRAY);
+        if response.drag_started() {
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
+                self.selection = Selection { anchor:point(pos), end:point(pos) };
+            }
         }
-        let (r,c)=screen.cursor_position();
-        if self.scroll==0 && !screen.hide_cursor(){
+        if response.dragged() || response.drag_stopped() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.selection.end = point(pos);
+            }
+        }
+        let selected = self.selection.text(&lines);
+        // Never copy unrelated output if the shell scrolled after a drag.
+        if !response.dragged() && !response.drag_stopped() && selected != self.selected_text {
+            self.selection = Selection::default();
+            self.selected_text.clear();
+        } else {
+            self.selected_text = selected;
+        }
+        let painter = ui.painter_at(area);
+        for (i,line) in lines.iter().enumerate(){
+            let origin = area.min + egui::vec2(0., i as f32 * ch);
+            if let Some(range) = self.selection.range(i, line.chars().count()) {
+                let pos = origin + egui::vec2(range.start as f32 * cw, 0.);
+                let size = egui::vec2(range.len() as f32 * cw, ch);
+                painter.rect_filled(egui::Rect::from_min_size(pos, size), 0., egui::Color32::from_rgb(28, 86, 135));
+            }
+            painter.text(origin,egui::Align2::LEFT_TOP,line,font.clone(),egui::Color32::LIGHT_GRAY);
+        }
+        let focused = active && ui.input(|i|i.focused);
+        let shortcut = focused && ui.input(|i| i.events.iter().any(|event| match event {
+            Event::Copy => true,
+            Event::Key { key: Key::C, pressed: true, modifiers, .. } =>
+                modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift),
+            _ => false,
+        }));
+        if copy_screen || ((copy_selection || shortcut) && !self.selected_text.is_empty()) {
+            let text = if copy_screen { lines.join("\n").trim_end_matches('\n').to_owned() }
+                else { self.selected_text.clone() };
+            ui.ctx().copy_text(text);
+            self.copied_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+            ui.ctx().request_repaint();
+        }
+        if self.scroll==0 && !hide_cursor{
             let pos=area.min+egui::vec2(c as f32*cw,(r+1) as f32*ch-2.);
             ui.painter().line_segment([pos,pos+egui::vec2(cw,0.)],(2.,egui::Color32::LIGHT_GREEN));
         }
-        if self.closed || !active || !ui.input(|i|i.focused){return;}
+        if self.closed || !focused{return;}
         for e in ui.input(|i|i.events.clone()){
             let bytes=match e{
                 Event::Text(t)=>t.into_bytes(),
                 Event::Paste(t) if !t.chars().any(char::is_control)=>t.into_bytes(),
-                Event::Copy=>{ui.ctx().copy_text(screen.contents());continue;}
+                Event::Copy if !cfg!(target_os="macos") && self.selected_text.is_empty()
+                        && ui.input(|i|i.modifiers.ctrl && !i.modifiers.shift) => vec![3],
+                  Event::Copy=>continue,
+                  Event::Key { key:Key::C, modifiers, .. } if modifiers.mac_cmd
+                      || (modifiers.ctrl && (modifiers.shift || !self.selected_text.is_empty())) => continue,
                 Event::Key{key,pressed:true,modifiers,..}=>{
                     if modifiers.ctrl && (Key::A..=Key::Z).contains(&key) {
                         vec![key as u8-Key::A as u8+1]
