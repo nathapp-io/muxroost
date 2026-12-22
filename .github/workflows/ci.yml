@@ -23,7 +23,7 @@ jobs:
           run-id: ${{ matrix.run }}
           name: muxroost-ubuntu-24.04
           path: art
-      - run: sudo apt-get update && sudo apt-get install -y tmux openssh-server xvfb xterm xauth xdotool python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y tmux openssh-server xvfb xterm xauth xdotool python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
       - name: Exercise packaged desktop over SSH
         env:
           VERSION: ${{ matrix.version }}
@@ -159,7 +159,13 @@ jobs:
           print('PASS embedded detach',flush=True)
           target=attach('external')
           print('PASS external client on '+target,flush=True)
-          x('windowclose',win)
+          from Xlib import display,protocol
+          display_conn=display.Display()
+          window=display_conn.create_resource_object('window',int(win))
+          wm=display_conn.intern_atom('WM_PROTOCOLS')
+          delete=display_conn.intern_atom('WM_DELETE_WINDOW')
+          window.send_event(protocol.event.ClientMessage(window=window,client_type=wm,data=(32,[delete,0,0,0,0])))
+          display_conn.sync()
           time.sleep(1)
           assert out('tmux',*clients)==target
           assert len(out('tmux','list-sessions','-F','#{session_name}').splitlines())==2
@@ -170,9 +176,10 @@ jobs:
           sha256sum "$binary"
           export LIBGL_ALWAYS_SOFTWARE=1
           export XDG_SESSION_TYPE=x11
-          xvfb-run -a -s "-screen 0 1280x1024x24" bash -eu -c '
+          timeout 180 xvfb-run -a -s "-screen 0 1280x1024x24" bash -eu -c '
             "$1" &
             pid=$!
             /usr/bin/python3 -u ui.py "$2"
-            ! kill -0 "$pid" 2>/dev/null
+            wait "$pid"
+            echo "PASS normal close returned exit code zero"
           ' bash "$binary" "$VERSION"
