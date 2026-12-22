@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: original
-            run: 51036924808
           - version: new
-            run: 51040214401
+            run: 51045228598
     steps:
       - uses: actions/download-artifact@v5
         with:
@@ -23,7 +21,7 @@ jobs:
           run-id: ${{ matrix.run }}
           name: muxroost-ubuntu-24.04
           path: art
-      - run: sudo apt-get update && sudo apt-get install -y tmux openssh-server xvfb xterm xauth xdotool python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y tmux zsh openssh-server xvfb xterm xauth xdotool python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
       - name: Exercise packaged desktop over SSH
         env:
           VERSION: ${{ matrix.version }}
@@ -38,7 +36,14 @@ jobs:
           ssh-keygen -q -t ed25519 -N '' -f host
           ssh-keygen -q -t ed25519 -N '' -f client
           printf '[127.0.0.1]:22342 %s\n' "$(cat host.pub)" > known
+          cat > "$d/restricted-shell" <<'SHELL'
+          #!/bin/sh
+          export PATH=/nonexistent
+          exec /bin/zsh -f -c "$SSH_ORIGINAL_COMMAND"
+          SHELL
+          chmod 700 "$d/restricted-shell"
           cat > server <<EOF
+          ForceCommand $d/restricted-shell
           ListenAddress 127.0.0.1
           Port 22342
           HostKey $d/host
@@ -71,9 +76,15 @@ jobs:
           chmod 700 bin/ssh
           export PATH="$d/bin:$PATH"
           for s in alpha beta; do
-              ssh -T -oBatchMode=yes looptest "tmux new-session -d -s $s 'echo readytest; exec bash --norc'" || { sudo tail "$d/server.log"; exit 1; }
+            tmux -f /dev/null new-session -d -s "$s" 'echo readytest; exec bash --norc'
           done
-          ssh -T -oBatchMode=yes looptest 'tmux list-sessions'
+          set +e
+          ssh -T -oBatchMode=yes looptest 'tmux ls' 2>original-error
+          status=$?
+          set -e
+          test "$status" -eq 127
+          grep -F 'command not found: tmux' original-error
+          ssh -T -oBatchMode=yes looptest '/usr/bin/tmux list-sessions'
           tmux list-sessions
           cat > ui.py <<'PY'
           import csv, io, os, re, subprocess as sp, sys, time
