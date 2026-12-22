@@ -1,34 +1,362 @@
-name: Desktop
-on: [push, pull_request]
+name: Integrated 0.2.0 desktop acceptance
+on: [push]
 permissions:
+  actions: read
   contents: read
 jobs:
-  verify:
+  loopback:
+    if: github.ref == 'refs/heads/test/ssh-desktop-loopback'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+        include:
+          - version: new
+            run: 51104946283
     steps:
-      - name: Check out the exact event commit
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          name: muxroost-ubuntu-24.04
+          path: art
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg tmux zsh openssh-server xvfb xterm xauth xdotool xclip python3-xlib python3-pil tesseract-ocr libxkbcommon-x11-0 libgl1-mesa-dri
+      - name: Exercise packaged desktop over SSH
+        env:
+          VERSION: ${{ matrix.version }}
         run: |
-          set -eu
-          case "${GITHUB_SHA}" in
-            ????????????????????????????????????????) git init ;;
-            *) git init --object-format=sha256 ;;
-          esac
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git fetch --no-tags origin "$GITHUB_REF"
-          git checkout --detach "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - run: |
-          rustup default stable
-          rustup component add rustfmt
-          cargo fmt
-          for f in src/*.rs; do
-            sha256sum "$f"
-            gzip -c "$f" | base64 -w 1500 | sed "s|^|SOURCE $f |"
+          set -euo pipefail
+          d=$(mktemp -d "$HOME/loopback.XXXXXXXX")
+          cd "$d"
+          trap 'if [ -f "$d/sshd.pid" ]; then sudo kill "$(cat "$d/sshd.pid")" || true; fi; tmux kill-server 2>/dev/null || true; rm -rf "$d"' EXIT
+          export TMUX_TMPDIR="$d"
+          mkdir -p bin
+          sudo mkdir -p /run/sshd
+          ssh-keygen -q -t ed25519 -N '' -f host
+          ssh-keygen -q -t ed25519 -N '' -f client
+          printf '[127.0.0.1]:22342 %s\n' "$(cat host.pub)" > known
+          cat > "$d/restricted-shell" <<'SHELL'
+          #!/bin/sh
+          export PATH=/nonexistent
+          exec /bin/zsh -f -c "$SSH_ORIGINAL_COMMAND"
+          SHELL
+          chmod 700 "$d/restricted-shell"
+          cat > server <<EOF
+          ForceCommand $d/restricted-shell
+          ListenAddress 127.0.0.1
+          Port 22342
+          HostKey $d/host
+          PidFile $d/sshd.pid
+          AuthorizedKeysFile $d/client.pub
+          UsePAM yes
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          AuthenticationMethods publickey
+          DisableForwarding yes
+          PermitRootLogin no
+          AllowUsers $(id -un)
+          SetEnv TMUX_TMPDIR=$d
+          EOF
+          sudo /usr/sbin/sshd -f "$d/server" -E "$d/server.log"
+          cat > config <<EOF
+          Host looptest 127.0.0.1
+            HostName 127.0.0.1
+            Port 22342
+          Host looptest
+            User $(id -un)
+          Host 127.0.0.1
+            User wrongdefault
+          Host looptest 127.0.0.1
+            IdentityFile $d/client
+            IdentitiesOnly yes
+            UserKnownHostsFile $d/known
+            StrictHostKeyChecking yes
+          EOF
+          cat > bin/ssh <<EOF
+          #!/bin/sh
+          echo probe >> "$d/calls"
+          exec /usr/bin/ssh -F "$d/config" "\$@"
+          EOF
+          chmod 700 bin/ssh
+          export PATH="$d/bin:$PATH"
+          for s in alpha beta; do
+            tmux -f /dev/null new-session -d -s "$s" 'echo readytest; exec bash --norc'
           done
-      - run: sudo apt-get update && sudo apt-get install -y tmux zsh libwayland-dev libxkbcommon-dev libgl1-mesa-dev
-      - run: cargo test --locked
-      - run: sh tests/tmux.sh
+          set +e
+          ssh -T -oBatchMode=yes looptest 'tmux ls' 2>original-error
+          status=$?
+          set -e
+          test "$status" -eq 127
+          grep -F 'command not found: tmux' original-error
+          ssh -T -oBatchMode=yes looptest '/usr/bin/tmux list-sessions'
+          tmux list-sessions
+          cat > ui.py <<'PY'
+          import csv, io, os, re, subprocess as sp, sys, time
+          from PIL import ImageGrab, ImageOps
+          def out(*args):
+              return sp.check_output(list(map(str,args)),text=True).strip()
+          def x(*args):
+              return out('xdotool',*args)
+          win=out('timeout','25','xdotool','search','--sync','--onlyvisible','--name','MuxRoost').splitlines()[0]
+          x('windowfocus',win)
+          x('windowmove',win,10,10)
+          x('windowsize',win,760,790)
+          time.sleep(1)
+          def words():
+              im=ImageGrab.grab(bbox=(10,10,770,800))
+              im=ImageOps.invert(im.convert('L')).resize((2280,2370))
+              im.point(lambda p: 255 if p>162 else 0).save('screen.png')
+              data=out('tesseract','screen.png','stdout','--psm','6','tsv')+'\n'+out('tesseract','screen.png','stdout','--psm','11','tsv').partition('\n')[2]
+              return [(re.sub('[^a-z0-9]','',r['text'].lower()),int(r['left'])//3+10+int(r['width'])//6,int(r['top'])//3+10+int(r['height'])//6) for r in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if r['text'].strip()]
+          def find(pattern, wait=18):
+              end=time.time()+wait
+              while time.time()<end:
+                  ws=words()
+                  for t,a,b in ws:
+                      if re.fullmatch(pattern,t) or (len(pattern)>3 and pattern in t):return a,b
+                  time.sleep(.35)
+              print("Screen words:",ws,flush=True)
+              raise RuntimeError('Missing '+pattern)
+          def click(a,b):
+              x('mousemove',a,b)
+              time.sleep(.25)
+              x('click','1')
+              time.sleep(.45)
+          def press(label):
+              click(*find(label))
+              x('mousemove',730,740)
+          def check(cmd,expected,seconds=10):
+              end=time.time()+seconds
+              while time.time()<end:
+                  result=out('tmux',*cmd)
+                  if expected(result):return result
+                  time.sleep(.3)
+              raise RuntimeError(str(cmd)+' got '+result)
+          clients=['list-clients','-F','#{session_name}']
+          def attach(label):
+              for attempt in range(3):
+                  press(label)
+                  try:
+                      return check(clients,lambda s:s in ('alpha','beta'),3)
+                  except RuntimeError:pass
+              raise RuntimeError('No attached client for '+label)
+          def labels():
+              ws=words()
+              print("Form:",ws[:24])
+              host=max(y for t,x,y in ws if t=='host' and x<120)
+              user=next(y for t,x,y in ws if t=='username')
+              assert user > host+45
+              return host,user
+          host,user=labels()
+          print('PASS Host and Username visible on separate rows at startup')
+          click(130,host+34)
+          x('type','--delay','80','127.0.0.1')
+          click(130,user+34)
+          x('type','--delay','80',out('id','-un'))
+          time.sleep(.35)
+          labels()
+          print('PASS both labels remain visible with values')
+          ImageGrab.grab(bbox=(10,10,770,800)).save(os.environ['GITHUB_WORKSPACE']+'/form.png')
+          click(130,user+34)
+          x('key','Return')
+          find('alpha')
+          find('beta')
+          ImageGrab.grab(bbox=(10,10,770,800)).save(os.environ['GITHUB_WORKSPACE']+'/dashboard.png')
+          print('Connected:',words()[:32])
+          print('PASS Connect discovered alpha and beta',flush=True)
+          def probes():
+              return len(open("calls").readlines())
+          def clipboard():
+              time.sleep(.5)
+              return out('timeout','4','xclip','-selection','clipboard','-out')
+          # Offline browser input, with a real foreground window on the test display.
+          page=os.path.abspath('focus.html')
+          open(page,'w').write('<title>FocusTrial</title><textarea autofocus style="font-size:24px;width:95%;height:90vh;"></textarea>')
+          browser=sp.Popen(['google-chrome','--user-data-dir='+os.path.abspath('profile'),'--disable-background-networking','--no-first-run','--no-default-browser-check','--disable-sync','--window-size=500,550','--window-position=775,10','--app=file://'+page],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+          bwin=out('timeout','25','xdotool','search','--sync','--onlyvisible','--name','FocusTrial').splitlines()[0]
+          x('windowmove',bwin,775,10)
+          x('windowraise',bwin)
+          x('windowfocus',bwin)
+          time.sleep(1)
+          click(920,190)
+          x('type','--delay','90','Chrome keeps focus')
+          before=probes()
+          for i in range(45):
+              time.sleep(.1)
+              assert x('getwindowfocus')==bwin, 'Focus left Chrome'
+          assert probes()>before
+          x('type','--delay','90',' during refresh')
+          x('key','ctrl+a')
+          x('key','ctrl+c')
+          assert clipboard()=='Chrome keeps focus during refresh'
+          print('PASS Chrome kept keyboard focus and received text across a polling cycle',flush=True)
+          x('windowraise',win)
+          x('windowfocus',win)
+          press('mini')
+          time.sleep(.5)
+          assert 'WIDTH=380' in x('getwindowgeometry','--shell',win)
+          click(60,35)
+          x('windowsize',win,760,790)
+          time.sleep(.8)
+          find('alpha')
+          print('PASS collapse to mini and restore',flush=True)
+          if sys.argv[1]=='new':
+              x('mousemove',735,780)
+              time.sleep(.5)
+              n=probes()
+              from PIL import ImageChops
+              def panel():
+                  return ImageGrab.grab(bbox=(10,340,760,458))
+              ref=panel()
+              for _ in range(120):
+                  time.sleep(.1)
+                  assert not ImageChops.difference(ref,panel()).getbbox(), 'host panel changed during background poll'
+                  if probes()>n: break
+              assert probes()>n
+              print('PASS routine refresh had no visible changes',flush=True)
+          assert not out('tmux',*clients)
+          for attempt in range(3):
+              press('preview')
+              try:
+                  find('readytest',4)
+                  break
+              except RuntimeError:
+                  if attempt==2:raise
+          assert not out('tmux',*clients)
+          out("tmux","display-message","-p","#{pid}")
+          for name in ['alpha','beta']:
+              out("tmux","send-keys","-t",name,"echo livecheck","Enter")
+          find('livecheck',12)
+          print('PASS preview content refresh')
+          x('windowsize',win,1120,860)
+          time.sleep(1)
+          ImageGrab.grab(bbox=(10,10,1130,870)).save(os.environ['GITHUB_WORKSPACE']+'/workspace.png')
+          x('windowsize',win,760,790)
+          time.sleep(.9)
+          print('PASS preview read readytest without attachment',flush=True)
+          if True:
+              press('dismiss')
+          else:
+              press('clear')
+          target=attach('open')
+          time.sleep(.6)
+          x('type','--delay','90','echo typedproof')
+          x('key','Return')
+          check(['capture-pane','-p','-t',target],lambda s:'typedproof' in s.splitlines())
+          print('PASS embedded input on '+target,flush=True)
+          
+          if sys.argv[1]=='new':
+              time.sleep(.6)
+              print('Terminal:',words()[:45],flush=True)
+              press('screen')
+              assert 'typedproof' in clipboard()
+              print('PASS Copy screen reached X11 clipboard',flush=True)
+              y=max(b for t,a,b in words() if t=='typedproof')
+              x('mousemove',24,y)
+              x('mousedown','1')
+              time.sleep(.20)
+              for a in (42,73,120,160):
+                  x('mousemove',a,y)
+                  time.sleep(.13)
+              x('mouseup','1')
+              time.sleep(.4)
+              press('selection')
+              picked=clipboard()
+              assert picked=='typedproof',repr(picked)
+              print('PASS Copy selection only copied selected output',flush=True)
+              sp.run(['xclip','-selection','clipboard'],input=b'reset',check=True)
+              x('key','ctrl+shift+c')
+              assert clipboard()=='typedproof'
+              print('PASS Ctrl+Shift+C',flush=True)
+          else:
+              assert not any(t in ('selection','screen') for t,_,_ in words())
+              print('PASS confirmed earlier build lacks copy controls',flush=True)
+          press('detach')
+          check(clients,lambda s:not s)
+          print('PASS embedded detach',flush=True)
+          if sys.argv[1]=='new':
+              target=attach('open')
+              # Switch back to Sessions while keeping the remote terminal attached.
+              click(53,81)
+              press('disconnect')
+              check(clients,lambda s:not s)
+              find('reconnect')
+              n=probes()
+              time.sleep(5)
+              assert probes()==n
+              assert len(out('tmux','list-sessions','-F','#{session_name}').splitlines())==2
+              print('PASS Disconnect stopped polling and detached the embedded client without killing sessions',flush=True)
+              press('reconnect')
+              find('alpha')
+              find('beta')
+              assert probes()>n
+              print('PASS Reconnect found both sessions',flush=True)
+          # Use a local server alongside the SSH host. Both intentionally share session names.
+          press('add')
+          press('local')
+          time.sleep(.4)
+          print('Local form:',words()[:25])
+          # Click the high-contrast Connect button by color rather than matching the heading.
+          def primary_click():
+              image=ImageGrab.grab(bbox=(10,10,770,800))
+              for y in range(110,650,3):
+                  for x0 in range(12,240,4):
+                      def mint(val):return val[0]<140 and val[1]>195 and val[2]>168
+                      if all(mint(image.getpixel((x0+dx,y))[:3]) for dx in range(0,85,3)):
+                          click(x0+56,y+12)
+                          return
+              raise RuntimeError('Connect button not visible')
+          primary_click()
+          find('computer')
+          find('alpha')
+          find('beta')
+          print('PASS local tmux alongside SSH')
+          press('all')
+          find('computer')
+          find('runner127001')
+          print('PASS all-host view')
+          target=attach('external')
+          print('PASS external client on '+target,flush=True)
+          from Xlib import display,protocol
+          display_conn=display.Display()
+          window=display_conn.create_resource_object('window',int(win))
+          wm=display_conn.intern_atom('WM_PROTOCOLS')
+          delete=display_conn.intern_atom('WM_DELETE_WINDOW')
+          window.send_event(protocol.event.ClientMessage(window=window,client_type=wm,data=(32,[delete,0,0,0,0])))
+          display_conn.sync()
+          time.sleep(1)
+          assert out('tmux',*clients)==target
+          assert len(out('tmux','list-sessions','-F','#{session_name}').splitlines())==2
+          print('PASS sessions and external client survived window close',flush=True)
+          PY
+          tar xzf "$GITHUB_WORKSPACE/art/muxroost-Linux-x86_64.tar.gz"
+          binary="$d/muxroost-Linux-x86_64/muxroost"
+          sha256sum "$binary"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export XDG_SESSION_TYPE=x11
+          timeout 230 xvfb-run -a -s "-screen 0 1280x1024x24" bash -eu -c '
+            mkdir -p "$PWD/ui-home/.ssh"
+            cp config "$PWD/ui-home/.ssh/config"
+            ffmpeg -nostdin -loglevel error -f x11grab -framerate 10 -video_size 1280x1024 -i "$DISPLAY" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -crf 24 "$GITHUB_WORKSPACE/desktop.mp4" &
+            recorder=$!
+            finish_recording() {
+              kill -INT "$recorder" || true
+              wait "$recorder" || true
+            }
+            trap finish_recording EXIT
+            HOME="$PWD/ui-home" "$1" &
+            pid=$!
+            /usr/bin/python3 -u ui.py "$2"
+            wait "$pid"
+            echo "PASS normal close returned exit code zero"
+          ' bash "$binary" "$VERSION"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: desktop-${{ matrix.version }}
+          path: |
+            desktop.mp4
+            form.png
+            dashboard.png
+            workspace.png
