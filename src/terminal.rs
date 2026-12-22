@@ -72,6 +72,7 @@ mod tests {
 
 pub struct Tab{
     pub name:String,
+    pub server_id: usize,
     master:Box<dyn MasterPty+Send>,
     child:Box<dyn portable_pty::Child+Send+Sync>,
     screen:Arc<Mutex<vt100::Parser>>,
@@ -90,7 +91,7 @@ impl Drop for Tab{
     }
 }
 impl Tab{
-    pub fn open(name:String,h:&Host,p:&Pane,ctx:egui::Context)->Option<Self>{
+    pub fn open(server_id:usize,name:String,h:&Host,p:&Pane,ctx:egui::Context)->Option<Self>{
         let size=PtySize{rows:24,cols:80,pixel_width:0,pixel_height:0};
         let pair=native_pty_system().openpty(size).ok()?;
         let mut reader=pair.master.try_clone_reader().ok()?;
@@ -115,7 +116,7 @@ impl Tab{
         thread::spawn(move||{
             for bytes in rx { if writer.write_all(&bytes).is_err(){break;} }
         });
-        Some(Self{name,master:pair.master,child,screen,input,size,closed:false,scroll:0,
+        Some(Self{server_id,name,master:pair.master,child,screen,input,size,closed:false,scroll:0,
             selection:Selection::default(),selected_text:String::new(),copied_until:None})
     }
     pub fn show(&mut self,ui:&mut egui::Ui,active:bool){

@@ -27,6 +27,8 @@ Start with `cargo run` and choose a literal alias from `~/.ssh/config` under **S
 - **+ Session** and **+ Window** create detached work on the named host. Closing a tab ends its SSH client. Remote tmux configuration governs how long jobs live.
 - **Quiet** is on by default. For a manual status test in a disposable remote pane, run `tmux set-option -p @muxroost working:1`, wait for inventory refresh, then `tmux set-option -p @muxroost done:1`. Remove with `tmux set-option -pu @muxroost`. Use a fresh event ID per turn. No hooks are installed.
 
+On **Sessions**, **Disconnect** stops polling that host and detaches its embedded tabs. External terminals and remote jobs stay open. **Reconnect** resumes monitoring. **Detach tab** closes just the current embedded terminal. Routine inventory refreshes run silently.
+
 Inside **Open here**, drag across the text and click **Copy selection** or press Ctrl+Shift+C on Linux or Cmd+C on macOS. **Copy screen** copies the visible rows. A selection clears when its text changes. The embedded renderer uses a monospace grid, so selection of wide or combining characters may be imprecise. It supports basic keys and single-line paste. Use an external terminal for complex interactive work. A pane without an explicit status has no inferred completion.
 
 [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Milestones](https://github.com/nathapp-io/muxroost/milestones) · [CI](https://github.com/nathapp-io/muxroost/actions) · [Contributing](CONTRIBUTING.md)
