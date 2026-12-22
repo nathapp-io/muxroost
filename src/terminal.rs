@@ -1,0 +1,127 @@
+use crate::remote::{Host, Pane};
+use eframe::egui::{self, Event, Key};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use std::{io::{Read,Write}, sync::{Arc,Mutex,mpsc}, thread};
+
+pub fn args(h:&Host,p:&Pane)->Vec<String>{
+    vec!["-tt".into(),"-oStrictHostKeyChecking=yes".into(),"--".into(),h.alias.clone(),h.attach(p)]
+}
+
+pub fn command(h:&Host,p:&Pane)->String{
+    format!("ssh -tt -oStrictHostKeyChecking=yes -- {} \"{}\"",
+        h.alias,h.attach(p).replace('"',"\\\"").replace('$',"\\$"))
+}
+
+pub fn external(h:&Host,p:&Pane,terminal:&str)->std::io::Result<()>{
+    let mut cmd = if cfg!(target_os="macos") {
+        let mut c=std::process::Command::new("osascript");
+        c.args(["-e","on run argv","-e","tell application \"Terminal\" to do script (item 1 of argv)","-e","end run","--",&command(h,p)]);
+        c
+    } else {
+        let mut c=std::process::Command::new(terminal);
+        c.args(["-e","ssh"]).args(args(h,p));
+        c
+    };
+    let mut child=cmd.spawn()?;
+    thread::spawn(move || {let _=child.wait();});
+    Ok(())
+}
+
+pub struct Tab{
+    pub name:String,
+    master:Box<dyn MasterPty+Send>,
+    child:Box<dyn portable_pty::Child+Send+Sync>,
+    screen:Arc<Mutex<vt100::Parser>>,
+    input:mpsc::SyncSender<Vec<u8>>,
+    size:PtySize,
+    closed:bool,
+    scroll:usize,
+}
+impl Drop for Tab{
+    fn drop(&mut self){
+        let _=self.child.kill();
+        let _=self.child.wait();
+    }
+}
+impl Tab{
+    pub fn open(name:String,h:&Host,p:&Pane,ctx:egui::Context)->Option<Self>{
+        let size=PtySize{rows:24,cols:80,pixel_width:0,pixel_height:0};
+        let pair=native_pty_system().openpty(size).ok()?;
+        let mut reader=pair.master.try_clone_reader().ok()?;
+        let mut writer=pair.master.take_writer().ok()?;
+        let mut cmd=CommandBuilder::new("ssh");
+        cmd.args(args(h,p));
+        cmd.env("TERM","xterm-256color");
+        let child=pair.slave.spawn_command(cmd).ok()?;
+        drop(pair.slave);
+        let screen=Arc::new(Mutex::new(vt100::Parser::new(24,80,1000)));
+        let view=screen.clone();
+        thread::spawn(move||{
+            let mut buf=[0;8192];
+            while let Ok(n)=reader.read(&mut buf){
+                if n==0 {break;}
+                view.lock().unwrap().process(&buf[..n]);
+                ctx.request_repaint();
+            }
+            ctx.request_repaint();
+        });
+        let (input,rx)=mpsc::sync_channel::<Vec<u8>>(32);
+        thread::spawn(move||{
+            for bytes in rx { if writer.write_all(&bytes).is_err(){break;} }
+        });
+        Some(Self{name,master:pair.master,child,screen,input,size,closed:false,scroll:0})
+    }
+    pub fn show(&mut self,ui:&mut egui::Ui,active:bool){
+        if !matches!(self.child.try_wait(),Ok(None)){ self.closed=true; }
+        if self.closed{ui.label("Disconnected. Close this tab and attach again.");}
+        let font=egui::FontId::monospace(14.);
+        let (cw,ch)=ui.fonts(|f|(f.glyph_width(&font,'M'),f.row_height(&font)));
+        let cols=(ui.available_width()/cw).clamp(10.,300.) as u16;
+        let rows=(ui.available_height()/ch).clamp(3.,150.) as u16;
+        let mut parser=self.screen.lock().unwrap();
+        if (rows,cols)!=(self.size.rows,self.size.cols){
+            self.size.rows=rows; self.size.cols=cols;
+            let _=self.master.resize(self.size);
+            parser.set_size(rows,cols);
+        }
+        let area=ui.available_rect_before_wrap();
+        if ui.rect_contains_pointer(area){
+            let dy=ui.input(|i|i.raw_scroll_delta.y);
+            self.scroll=(self.scroll as f32+dy/ch).clamp(0.,1000.) as usize;
+        }
+        parser.set_scrollback(self.scroll);
+        let screen=parser.screen();
+        for (i,line) in screen.rows(0,cols).enumerate(){
+            ui.painter().text(area.min+egui::vec2(0.,i as f32*ch),egui::Align2::LEFT_TOP,line,font.clone(),egui::Color32::LIGHT_GRAY);
+        }
+        let (r,c)=screen.cursor_position();
+        if self.scroll==0 && !screen.hide_cursor(){
+            let pos=area.min+egui::vec2(c as f32*cw,(r+1) as f32*ch-2.);
+            ui.painter().line_segment([pos,pos+egui::vec2(cw,0.)],(2.,egui::Color32::LIGHT_GREEN));
+        }
+        if self.closed || !active || !ui.input(|i|i.focused){return;}
+        for e in ui.input(|i|i.events.clone()){
+            let bytes=match e{
+                Event::Text(t)=>t.into_bytes(),
+                Event::Paste(t) if !t.chars().any(char::is_control)=>t.into_bytes(),
+                Event::Copy=>{ui.ctx().copy_text(screen.contents());continue;}
+                Event::Key{key,pressed:true,modifiers,..}=>{
+                    if modifiers.ctrl && (Key::A..=Key::Z).contains(&key) {
+                        vec![key as u8-Key::A as u8+1]
+                    } else {
+                        let seq=match key{
+                            Key::Enter=>"\r",Key::Tab=>"\t",Key::Backspace=>"\x7f",Key::Escape=>"\x1b",
+                            Key::ArrowUp=>"\x1b[A",Key::ArrowDown=>"\x1b[B",Key::ArrowRight=>"\x1b[C",Key::ArrowLeft=>"\x1b[D",
+                            Key::Home=>"\x1b[H",Key::End=>"\x1b[F",Key::Delete=>"\x1b[3~",Key::PageUp=>"\x1b[5~",Key::PageDown=>"\x1b[6~",
+                            _=>continue
+                        };
+                        seq.as_bytes().to_vec()
+                    }
+                }
+                _=>continue
+            };
+            self.scroll=0;
+            if self.input.try_send(bytes).is_err(){self.closed=true;break;}
+        }
+    }
+}

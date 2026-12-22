@@ -1,0 +1,29 @@
+name: Desktop
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tmux libwayland-dev libxkbcommon-dev libgl1-mesa-dev
+      - name: macOS dependencies
+        if: runner.os == 'macOS'
+        run: command -v tmux || brew install tmux
+      - run: rustup default stable
+      - run: cargo test --all-targets
+      - run: sh tests/tmux.sh
+      - run: cargo build --release
+      - name: Package preview
+        run: sh scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muxroost-${{ matrix.os }}
+          path: dist/*.tar.gz
