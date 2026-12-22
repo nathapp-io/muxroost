@@ -60,7 +60,7 @@ jobs:
           EOF
           sudo /usr/sbin/sshd -f "$d/server" -E "$d/server.log"
           cat > config <<EOF
-          Host looptest
+          Host looptest 127.0.0.1
             HostName 127.0.0.1
             Port 22342
             User $(id -un)
@@ -138,8 +138,9 @@ jobs:
               raise RuntimeError('No attached client for '+label)
           y=160 if sys.argv[1]=='new' else 68
           click(145,y)
-          x('type','--delay','100','looptest')
+          x('type','--delay','100',out('id','-un')+'@127.0.0.1')
           time.sleep(.25)
+          print('Typed input:',words()[:24])
           click(260,y)
           find('alpha')
           find('beta')
