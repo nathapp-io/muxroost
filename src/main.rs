@@ -1,323 +1,502 @@
-mod connect;
 mod alerts;
+mod connect;
+mod dashboard;
+mod preferences;
 mod remote;
 mod terminal;
-use eframe::egui::{self,ViewportCommand as Win};
-use remote::{Config,Host,Pane,valid};
-use std::{sync::mpsc, time::{Instant,Duration}};
+
+use eframe::egui::{self, ViewportCommand as Win};
+use preferences::Preferences;
+use remote::{Config, Host, Pane};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 use terminal::Tab;
 
 struct Server {
-    alerts:alerts::Alerts, host: Host, panes: Vec<Pane>, status:String, details:String, next:Instant, busy:bool, paused:bool,
+    host: Host,
+    panes: Vec<Pane>,
+    status: String,
+    details: String,
+    alerts: alerts::Alerts,
+    muted: HashSet<u64>,
+    favorites: HashSet<u64>,
+    changes: HashSet<u64>,
+    last_seen: Option<Instant>,
     generation: u64,
+    failures: u32,
+    paused: bool,
+    busy: bool,
+    next: Instant,
     pending: Option<tokio::task::AbortHandle>,
 }
-enum Task { Poll, Refresh, Preview(Pane), Create(Option<Pane>) }
-struct Reply { id:usize, generation:u64, rows:Result<Vec<Pane>,String>, message:Option<String> }
-struct App {
-    runtime:tokio::runtime::Runtime, tx:mpsc::Sender<Reply>, rx:mpsc::Receiver<Reply>,
-    servers:Vec<Server>, terminal:String, text:String, alias:String, username:String, filter:String, aliases:Vec<String>,
-    quiet:bool, pinned:bool, mini:bool, tabs:Vec<Tab>, selected:Option<usize>,
+
+impl Server {
+    fn new(host: Host) -> Self {
+        Self {
+            host,
+            panes: vec![],
+            status: "Connecting".into(),
+            details: String::new(),
+            next: Instant::now(),
+            paused: false,
+            busy: false,
+            pending: None,
+            generation: 0,
+            failures: 0,
+            alerts: Default::default(),
+            muted: HashSet::new(),
+            favorites: HashSet::new(),
+            changes: HashSet::new(),
+            last_seen: None,
+        }
+    }
+    fn online(&self) -> bool {
+        matches!(self.status.as_str(), "Online" | "No server")
+    }
+    fn reset(&mut self) {
+        if let Some(handle) = self.pending.take() {
+            handle.abort();
+        }
+        let generation = self.generation + 1;
+        *self = Self::new(self.host.clone());
+        self.generation = generation;
+    }
+    fn receive(&mut self, rows: Vec<Pane>, quiet: bool) {
+        let old: HashMap<_, _> = self.panes.iter().map(|p| (p.window, p.activity)).collect();
+        if let (Some(a), Some(b)) = (self.panes.first(), rows.first()) {
+            if (a.server, a.started) != (b.server, b.started) {
+                self.favorites.clear();
+                self.muted.clear();
+                self.changes.clear();
+            } else {
+                for p in &rows {
+                    if old.get(&p.window).is_some_and(|v| *v != p.activity) {
+                        self.changes.insert(p.window);
+                    }
+                }
+            }
+        }
+        self.changes
+            .retain(|window| rows.iter().any(|p| p.window == *window));
+        self.muted
+            .retain(|session| rows.iter().any(|p| p.session == *session));
+        self.favorites
+            .retain(|session| rows.iter().any(|p| p.session == *session));
+        if self.alerts.update(&rows, &self.muted, quiet) {
+            alerts::notify();
+        }
+        self.panes = rows;
+        self.status = "Online".into();
+        self.last_seen = Some(Instant::now());
+        self.failures = 0;
+    }
 }
+
+enum Task {
+    Poll,
+    Refresh,
+    Create(Option<Pane>),
+    NewSession(String),
+}
+struct Reply {
+    id: usize,
+    generation: u64,
+    rows: Result<Vec<Pane>, String>,
+    message: Option<String>,
+}
+struct Capture {
+    token: u64,
+    text: Result<String, String>,
+}
+struct Watch {
+    id: usize,
+    pane: Pane,
+    snapshot: String,
+    at: Option<Instant>,
+    next: Instant,
+    paused: bool,
+    pending: Option<tokio::task::AbortHandle>,
+    token: u64,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(job) = self.pending.take() {
+            job.abort();
+        }
+    }
+}
+#[derive(Default)]
+struct Form {
+    alias: String,
+    username: String,
+    socket: String,
+    path: String,
+    local: bool,
+    remember: bool,
+}
+
+struct App {
+    runtime: tokio::runtime::Runtime,
+    tx: mpsc::Sender<Reply>,
+    rx: mpsc::Receiver<Reply>,
+    capture_tx: mpsc::Sender<Capture>,
+    capture_rx: mpsc::Receiver<Capture>,
+    watch: Option<Watch>,
+    serial: u64,
+    servers: Vec<Server>,
+    prefs: Preferences,
+    filter: String,
+    aliases: Vec<String>,
+    form: Form,
+    active_host: Option<usize>,
+    adding: bool,
+    settings: bool,
+    focused_only: bool,
+    text: String,
+    mini: bool,
+    restore_size: egui::Vec2,
+    tabs: Vec<Tab>,
+    selected: Option<usize>,
+    create: Option<usize>,
+    name: String,
+}
+
 impl App {
-    fn new()->Self{
-        let (tx,rx)=mpsc::channel();
-        let mut text=String::new();
-        let config=match std::env::args().nth(1){
-            Some(file)=>std::fs::read_to_string(file).ok().and_then(|s|toml::from_str::<Config>(&s).ok())
-                .unwrap_or_else(||{text="Cannot read config. Check the TOML file.".into();Config::default()}),
-            None=>Config::default()
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (capture_tx, capture_rx) = mpsc::channel();
+        let mut prefs = Preferences::load(cc);
+        let mut text = String::new();
+        let config = std::env::args_os()
+            .nth(1)
+            .map(|path| {
+                std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|s| toml::from_str::<Config>(&s).ok())
+                    .unwrap_or_else(|| {
+                        text = "Could not read the requested TOML configuration.".into();
+                        Config::default()
+                    })
+            })
+            .unwrap_or_default();
+        if let Some(term) = config.terminal {
+            prefs.terminal = term;
+        }
+        if prefs.pinned {
+            cc.egui_ctx
+                .send_viewport_cmd(Win::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        }
+        let mut app = Self {
+            runtime: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+            tx,
+            rx,
+            capture_tx,
+            capture_rx,
+            watch: None,
+            serial: 0,
+            servers: vec![],
+            prefs,
+            filter: String::new(),
+            aliases: connect::aliases(),
+            form: Default::default(),
+            active_host: None,
+            adding: true,
+            settings: false,
+            focused_only: false,
+            text,
+            mini: false,
+            restore_size: egui::vec2(980., 700.),
+            tabs: vec![],
+            selected: None,
+            create: None,
+            name: String::new(),
         };
-        let mut app=Self{runtime:tokio::runtime::Runtime::new().unwrap(),tx,rx,servers:vec![],
-            terminal:config.terminal.unwrap_or_else(connect::default_terminal),text,alias:String::new(),username:String::new(),aliases:connect::aliases(),filter:String::new(),
-            quiet:true,pinned:false,mini:false,tabs:vec![],selected:None};
-        for h in config.hosts{app.add(h);}
+        for h in config.hosts {
+            app.add(h, false);
+        }
         app
     }
-    fn add(&mut self,mut host:Host){
-        if host.tmux_path.as_deref().is_some_and(|p| !remote::valid_tmux_path(p)) {
-            self.text="tmux_path must be an absolute executable path ending in /tmux, without spaces or shell syntax.".into();
+
+    fn add(&mut self, mut host: Host, save: bool) {
+        if host
+            .tmux_path
+            .as_deref()
+            .is_some_and(|p| !remote::valid_tmux_path(p))
+        {
+            self.text =
+                "Enter an absolute path ending in /tmux, without spaces or shell syntax.".into();
             return;
         }
-        host.alias = match remote::parse_destination(&host.alias, "") {
-            Ok(alias) => alias,
-            Err(message) => { self.text=message; return; }
+        if !host.local() {
+            host.alias = match remote::parse_destination(&host.alias, "") {
+                Ok(alias) => alias,
+                Err(e) => {
+                    self.text = e;
+                    return;
+                }
+            };
+        }
+        if host.socket.as_deref().is_some_and(|s| !remote::valid(s)) {
+            self.text = "Use a tmux socket name such as work or leave it blank.".into();
+            return;
+        }
+        let id = if let Some(id) = self
+            .servers
+            .iter()
+            .position(|s| s.host.alias == host.alias && s.host.socket == host.socket)
+        {
+            let server = &mut self.servers[id];
+            if server.busy {
+                self.text = "A request is still running for this host.".into();
+                return;
+            }
+            if server.host != host && self.tabs.iter().any(|t| t.server_id == id) {
+                self.text = "Detach this host’s terminals before changing its tmux path.".into();
+                return;
+            }
+            server.reset();
+            server.host = host.clone();
+            id
+        } else {
+            self.servers.push(Server::new(host.clone()));
+            self.servers.len() - 1
         };
-        if host.socket.as_deref().is_some_and(|s|!valid(s)){
-            self.text="Invalid tmux socket in config. Use a socket name such as work, or omit socket for the default server.".into();return;
+        if save {
+            self.prefs.remember(&host);
         }
-        if let Some(s)=self.servers.iter_mut().find(|s|s.host.alias==host.alias && s.host.socket==host.socket){
-            if !s.busy { s.status="Connecting".into(); s.details.clear(); }
-            s.paused=false;
-            s.next=Instant::now();
+        self.active_host = Some(id);
+        self.filter.clear();
+        self.focused_only = false;
+        self.watch = None;
+        self.adding = false;
+        self.form = Default::default();
+    }
+
+    fn disconnect(&mut self, id: usize) {
+        let s = &mut self.servers[id];
+        s.reset();
+        s.paused = true;
+        s.status = "Disconnected".into();
+        self.tabs.retain(|tab| tab.server_id != id);
+        self.selected = None;
+        self.text.clear();
+        if self.watch.as_ref().is_some_and(|w| w.id == id) {
+            self.watch = None;
+        }
+        if self.create == Some(id) {
+            self.create = None;
+        }
+    }
+
+    fn start(&mut self, id: usize, task: Task, ctx: &egui::Context) {
+        let s = &mut self.servers[id];
+        if s.busy {
             return;
         }
-        self.servers.push(Server{alerts:Default::default(),host,panes:vec![],status:"Connecting".into(),details:String::new(),next:Instant::now(),busy:false,paused:false,generation:0,pending:None});
-    }
-    fn start(&mut self,id:usize,task:Task,ctx:&egui::Context){
-        let s=&mut self.servers[id];
-        if s.busy{return;}
-        // Only passive inventory can be superseded by an explicit action.
-        if let Some(pending) = s.pending.take() { pending.abort(); }
+        if let Some(job) = s.pending.take() {
+            job.abort();
+        }
         s.generation += 1;
         let generation = s.generation;
         s.busy = !matches!(&task, Task::Poll) || s.status == "Connecting";
-        let h=s.host.clone();
-        let tx=self.tx.clone();
-        let ctx=ctx.clone();
-        s.pending = Some(self.runtime.spawn(async move{
-            let mut rows=h.list().await;
-            let mut message=None;
-            let target=match &task{Task::Preview(p)|Task::Create(Some(p))=>Some(p),_=>None};
-            if target.is_some_and(|p|!rows.as_ref().is_ok_and(|v|v.contains(p))){
-                message=Some("Target changed. Select again.".into());
-            }else{
-                match task{
-                    Task::Poll|Task::Refresh=>{},
-                    Task::Preview(p)=>{
-                        message=Some(match h.run(&format!("capture-pane -p -t %{} -S -100",p.pane)).await{
-                            Ok(v)=>{let lines:Vec<_>=v.lines().collect();
-                                format!("{} · %{}\n{}",h.alias,p.pane,lines[lines.len().saturating_sub(100)..].join("\n").chars().filter(|c|!c.is_control()||*c=='\n').collect::<String>())},
-                            Err(e)=>e,
-                        });
-                    }
-                    Task::Create(target)=>{
-                        let op=target.map(|p|format!("new-window -d -t '${}'",p.session)).unwrap_or_else(||"new-session -d".into());
-                        message=Some(if h.run(&op).await.is_ok(){"Created".into()}else{"Creation unconfirmed. Inspect before retrying.".into()});
-                        rows=h.list().await;
-                    }
-                }
-            }
-            let _=tx.send(Reply{id,generation,rows,message});
-            ctx.request_repaint();
-        }).abort_handle());
+        s.paused = false;
+        let h = s.host.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        s.pending = Some(
+            self.runtime
+                .spawn(async move {
+                    let outcome = match task {
+                        Task::Poll | Task::Refresh => None,
+                        Task::Create(Some(p)) => Some(h.window(&p).await),
+                        Task::Create(None) => Some(h.run("new-session -d").await),
+                        Task::NewSession(name) if remote::valid(&name) && !name.contains('.') => {
+                            Some(h.run(&format!("new-session -d -s {name}")).await)
+                        }
+                        Task::NewSession(_) => Some(Err("Invalid session name".into())),
+                    };
+                    let message = outcome.and_then(|result| result.err()).map(|e| {
+                        format!(
+                            "Creation unconfirmed. Check the list before retrying. {}",
+                            e.lines().next().unwrap_or("")
+                        )
+                    });
+                    let rows = h.list().await;
+                    let _ = tx.send(Reply {
+                        id,
+                        generation,
+                        rows,
+                        message,
+                    });
+                    ctx.request_repaint();
+                })
+                .abort_handle(),
+        );
     }
-    fn dashboard(&mut self,ui:&mut egui::Ui){
-        let accent = egui::Color32::from_rgb(91,210,189);
-        ui.add_space(6.);
-        egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("SSH connection");
-                if !self.aliases.is_empty() {
-                    egui::ComboBox::from_id_salt("ssh_hosts")
-                        .selected_text("Saved hosts")
-                        .show_ui(ui, |ui| {
-                            for host in &self.aliases {
-                                if ui.selectable_value(&mut self.alias, host.clone(), host.as_str()).clicked() {
-                                    self.username.clear();
-                                }
-                            }
-                        });
-                }
-            });
 
-            let field = |ui: &mut egui::Ui, label: &str, value: &mut String, example: &str| {
-                let title = ui.label(egui::RichText::new(label).size(16.).strong().color(egui::Color32::WHITE));
-                let border = egui::Stroke::new(1., egui::Color32::from_rgb(110, 133, 155));
-                let response = egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(13, 22, 32))
-                    .stroke(border)
-                    .corner_radius(5)
-                    .inner_margin(9)
-                    .show(ui, |ui| {
-                        let width = ui.available_width();
-                        ui.add(egui::TextEdit::singleline(value)
-                            .frame(false)
-                            .desired_width(width)
-                            .hint_text(egui::RichText::new(example).color(egui::Color32::from_rgb(164, 184, 202))))
-                    }).inner;
-                response.labelled_by(title.id)
-            };
-            let input = field(ui, "Host", &mut self.alias, "Hostname, IP address or SSH alias");
-            let user = field(ui, "Username", &mut self.username, "Optional — use SSH config if blank");
-            let enter = (input.lost_focus() || user.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let connect = egui::Button::new(egui::RichText::new("Connect").strong().color(egui::Color32::BLACK))
-                .fill(accent).min_size(egui::vec2(110., 32.));
-            if ui.add_enabled(!self.alias.trim().is_empty(), connect).clicked() || enter {
-                self.text.clear();
-                match remote::parse_destination(&self.alias, &self.username) {
-                    Ok(alias) => self.add(Host{alias, socket:None, tmux_path:None}),
-                    Err(message) => self.text=message,
-                }
-            }
-            if !self.alias.is_empty() {
-                match remote::parse_destination(&self.alias, &self.username) {
-                    Ok(target) => { ui.weak(format!("SSH destination   {target}")); }
-                    Err(reason) => { ui.colored_label(egui::Color32::LIGHT_RED,reason); }
-                }
-            }
+    fn watch(&mut self, id: usize, pane: Pane) {
+        self.servers[id].changes.remove(&pane.window);
+        self.serial += 1;
+        self.watch = Some(Watch {
+            id,
+            pane,
+            snapshot: String::new(),
+            at: None,
+            next: Instant::now(),
+            paused: false,
+            pending: None,
+            token: self.serial,
         });
-        if !self.text.is_empty(){
-            ui.group(|ui|{
-                if ui.button("Dismiss").clicked(){self.text.clear();}
-                egui::ScrollArea::both().id_salt("preview").max_height(180.).show(ui, |ui|{
-                    ui.monospace(&self.text);
-                });
-            });
-        }
-        if self.servers.is_empty() {
-            ui.add_space(22.);
-            ui.heading("No hosts connected");
-            ui.label("Use the same alias you use after ssh. MuxRoost checks for existing tmux sessions without attaching.");
-            ui.weak("Background SSH requires a verified host key and a login that works without prompts.");
-            return;
-        }
-        ui.add_space(8.);
-        ui.horizontal_wrapped(|ui|{
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter sessions").desired_width(200.));
-            ui.checkbox(&mut self.quiet, "Quiet mode");
-        });
-        let mut work=None;
-        for (id,s) in self.servers.iter_mut().enumerate(){
-            ui.add_space(8.);
-            ui.separator();
-            let host=format!("{} / {}",s.host.alias,s.host.socket.as_deref().unwrap_or("default"));
-            let connected=matches!(s.status.as_str(),"Online"|"No server");
-            if s.status == "Disconnected" {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&host);
-                    ui.weak("Disconnected");
-                    if ui.button("Reconnect").clicked() {
-                        s.status = "Connecting".into();
-                        s.paused = false;
-                        work = Some((id,Task::Refresh));
-                    }
-                });
+    }
+    fn capture(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.watch.as_mut() else { return };
+        while let Ok(reply) = self.capture_rx.try_recv() {
+            if reply.token != w.token {
                 continue;
             }
-            let waiting=s.status=="Connecting";
-            ui.horizontal_wrapped(|ui|{
-                ui.heading(&host);
-                let color=if connected {accent} else if waiting {egui::Color32::GRAY} else {egui::Color32::LIGHT_RED};
-                let state=match s.status.as_str(){
-                    "Online"=>format!("Connected · {} panes",s.panes.len()),
-                    "No server"=>"Connected · no sessions".into(),
-                    other=>other.to_string(),
-                };
-                ui.colored_label(color,state);
-                if s.busy {ui.spinner();}
-            });
-            let hint=connect::hint(&s.status);
-            if !hint.is_empty(){ui.label(hint);}
-            ui.horizontal_wrapped(|ui|{
-                if !waiting && ui.add_enabled(!s.busy,egui::Button::new(if connected{"Refresh"}else{"Retry"})).clicked(){
-                    s.paused=false;
-                    work=Some((id,Task::Refresh));
-                    if !connected {s.status="Connecting".into();s.details.clear();}
+            w.pending = None;
+            if w.paused {
+                continue;
+            }
+            match reply.text {
+                Ok(text) => {
+                    w.snapshot = text;
+                    w.at = Some(Instant::now());
                 }
-                if connected && ui.add_enabled(!s.busy,egui::Button::new("+ Session")).clicked(){
-                    work=Some((id,Task::Create(None)));
+                Err(e) => {
+                    w.snapshot = format!("Preview unavailable. {}", e.lines().next().unwrap_or(""));
+                    w.at = None;
+                    w.paused = true;
                 }
-                if ui.button("Disconnect")
-                    .on_hover_text("Stop monitoring and detach embedded tabs for this host. External terminals stay open.")
-                    .clicked() {
-                    if let Some(pending) = s.pending.take() { pending.abort(); }
-                    s.generation += 1;
-                    s.busy = false;
-                    s.paused = true;
-                    s.status = "Disconnected".into();
-                    s.details.clear();
+            }
+            w.next = Instant::now() + Duration::from_secs(2);
+        }
+        if w.pending.is_some() || w.paused || w.next > Instant::now() {
+            return;
+        }
+        self.servers[w.id].changes.remove(&w.pane.window);
+        let h = self.servers[w.id].host.clone();
+        let pane = w.pane.clone();
+        let tx = self.capture_tx.clone();
+        let token = w.token;
+        let ctx = ctx.clone();
+        w.pending = Some(
+            self.runtime
+                .spawn(async move {
+                    let text = h.preview(&pane).await;
+                    let _ = tx.send(Capture { token, text });
+                    ctx.request_repaint();
+                })
+                .abort_handle(),
+        );
+    }
+
+    fn sync(&mut self, ctx: &egui::Context) {
+        while let Ok(r) = self.rx.try_recv() {
+            let s = &mut self.servers[r.id];
+            if r.generation != s.generation {
+                continue;
+            }
+            s.pending = None;
+            s.busy = false;
+            s.details.clear();
+            match r.rows {
+                Ok(rows) => s.receive(rows, self.prefs.quiet),
+                Err(e) => {
+                    let (reason, details) = e.split_once('\n').unwrap_or((e.as_str(), ""));
+                    s.details = details.into();
+                    s.status = reason.into();
+                    s.paused = matches!(
+                        reason,
+                        "SSH authentication failed"
+                            | "SSH host key unverified"
+                            | "Remote tmux not found"
+                            | "Unexpected inventory"
+                            | "Cannot start ssh"
+                    );
+                    s.failures = if reason == "No server" {
+                        0
+                    } else {
+                        (s.failures + 1).min(5)
+                    };
                     s.panes.clear();
                     s.alerts = Default::default();
-                    self.text.clear();
-                    self.tabs.retain(|tab| tab.server_id != id);
+                    s.changes.clear();
+                    s.muted.clear();
+                    s.favorites.clear();
                 }
-                if !waiting && ui.button("Copy diagnostic command").clicked(){
-                    ui.ctx().copy_text(format!("ssh -T -oRemoteCommand=none -oBatchMode=yes -oStrictHostKeyChecking=yes -- {} '{} list-sessions -F \"#{{session_id}}\"'",s.host.alias,s.host.base()));
-                }
-            });
-            if !s.details.is_empty(){
-                ui.push_id(id,|ui|ui.collapsing("Connection details",|ui|{
-                    ui.weak("May include private server information. Only shown locally.");
-                    ui.monospace(&s.details);
-                }));
             }
-            for p in &s.panes{
-                let name=format!("{} · ${} @{} %{}",p.title,p.session,p.window,p.pane);
-                if !name.to_lowercase().contains(&self.filter.to_lowercase()){continue;}
-                ui.label(format!("{} {}", name,p.state()));
-                ui.add_enabled_ui(!s.busy,|ui|ui.horizontal_wrapped(|ui|{
-                    if ui.button("Preview").clicked(){work=Some((id,Task::Preview(p.clone())));}
-                    if ui.button("+ Window").clicked(){work=Some((id,Task::Create(Some(p.clone()))));}
-                    if ui.button("Open here").clicked(){
-                        let label=format!("{host} · {} / ${}",p.server,p.session);
-                        if let Some(i)=self.tabs.iter().position(|t|t.name==label){self.selected=Some(i);}
-                        else if let Some(t)=Tab::open(id,label,&s.host,p,ui.ctx().clone()){
-                            self.selected=Some(self.tabs.len());self.tabs.push(t);
-                        }else{self.text="Could not open PTY".into();}
-                    }
-                    if ui.button("External").clicked() && terminal::external(&s.host,p,&self.terminal).is_err(){
-                        self.text="Cannot launch terminal. Use Copy attach.".into();
-                    }
-                    if ui.button("Copy attach").clicked(){ui.ctx().copy_text(terminal::command(&s.host,p));}
-                }));
+            if self
+                .watch
+                .as_ref()
+                .is_some_and(|w| w.id == r.id && !s.panes.iter().any(|p| p.same(&w.pane)))
+            {
+                self.watch = None;
+                self.text = "Preview closed because the target changed or disconnected.".into();
             }
-        }
-        if let Some((id,task))=work{self.start(id,task,ui.ctx());}
-
-    }
-}
-impl eframe::App for App{
-    fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        ctx.request_repaint_after(Duration::from_millis(500));
-        while let Ok(r)=self.rx.try_recv(){
-            let s=&mut self.servers[r.id];
-            if r.generation != s.generation { continue; }
-            s.pending = None;
-            s.busy=false;
-            s.details.clear();
-            s.status=match r.rows{
-                Ok(rows)=>{if s.alerts.update(&rows) && !self.quiet {alerts::notify();} s.panes=rows;"Online".into()}
-                Err(e)=>{
-                    s.panes.clear();
-                    let (reason, details) = e.split_once('\n').unwrap_or((e.as_str(), ""));
-                    s.details = details.to_owned();
-                    s.paused = !matches!(reason, "No server" | "SSH timed out" | "SSH connection failed");
-                    reason.to_owned()
-                }
+            if let Some(m) = r.message {
+                self.text = m;
+            }
+            let delay = if s.failures > 0 {
+                (3u64 << s.failures).min(60)
+            } else {
+                self.prefs.interval
             };
-            s.next=Instant::now()+Duration::from_secs(if self.mini||s.status!="Online"{10}else{3});
-            if let Some(m)=r.message{self.text=m;}
+            s.next = Instant::now()
+                + Duration::from_secs(
+                    if self.mini || ctx.input(|i| i.viewport().minimized == Some(true)) {
+                        delay.max(10)
+                    } else {
+                        delay
+                    },
+                );
         }
-        for id in 0..self.servers.len(){
-            let s=&self.servers[id];
-            if s.pending.is_none()&&!s.paused&&s.next<=Instant::now(){self.start(id,Task::Poll,ctx);}
+        for id in 0..self.servers.len() {
+            let s = &self.servers[id];
+            if s.pending.is_none() && !s.paused && s.next <= Instant::now() {
+                self.start(id, Task::Poll, ctx);
+            }
         }
-        let before=self.selected;
-        egui::CentralPanel::default().show(ctx,|ui|{
-            ui.horizontal(|ui|{
-                let count:usize=self.servers.iter().map(|s|s.panes.len()).sum();
-                if ui.button(format!("MuxRoost · {count}")).clicked(){
-                    self.mini=!self.mini;
-                    self.text.clear();
-                    ctx.send_viewport_cmd(Win::InnerSize(if self.mini{egui::vec2(210.,48.)}else{egui::vec2(610.,640.)}));
-                }
-                if ui.checkbox(&mut self.pinned,"Pin").changed(){
-                    ctx.send_viewport_cmd(Win::WindowLevel(if self.pinned{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal}));
-                }
-            });
-            if self.mini{return;}
-            ui.horizontal_wrapped(|ui|{
-                if ui.selectable_label(self.selected.is_none(),"Sessions").clicked(){self.selected=None;}
-                for (i,t) in self.tabs.iter().enumerate(){
-                    if ui.selectable_label(self.selected==Some(i),&t.name).clicked(){self.selected=Some(i);}
-                }
-            });
-            if let Some(i)=self.selected{
-                if ui.button("Detach tab").clicked(){self.tabs.remove(i);self.selected=None;}
-                else{self.tabs[i].show(ui,before==Some(i));}
-            }else{egui::ScrollArea::vertical().show(ui,|ui|self.dashboard(ui));}
-        });
+        if !self.mini
+            && self.selected.is_none()
+            && !self.settings
+            && !self.adding
+            && !ctx.input(|i| i.viewport().minimized == Some(true))
+        {
+            self.capture(ctx);
+        }
     }
 }
-fn main()->eframe::Result<()>{
-    eframe::run_native("MuxRoost",eframe::NativeOptions{
-        viewport:egui::ViewportBuilder::default().with_inner_size([610.,640.]).with_active(false),
-        ..Default::default()
-    },Box::new(|cc|{
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        cc.egui_ctx.style_mut(|style|{style.spacing.item_spacing=egui::vec2(9.,8.);style.spacing.button_padding=egui::vec2(9.,5.);});
-        Ok(Box::new(App::new()))
-    }))
+
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "prefs-v1", &self.prefs);
+    }
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(500));
+        self.sync(ctx);
+        self.render(ctx);
+    }
+}
+fn main() -> eframe::Result<()> {
+    eframe::run_native(
+        "MuxRoost",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([980., 700.])
+                .with_active(false),
+            ..Default::default()
+        },
+        Box::new(|cc| {
+            dashboard::style(&cc.egui_ctx);
+            Ok(Box::new(App::new(cc)))
+        }),
+    )
 }
