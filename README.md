@@ -20,7 +20,7 @@ Use a separate test tmux server for development. Never post real terminal conten
 
 ## Using the prototype
 
-Start with `cargo run` and choose a literal alias from `~/.ssh/config` under **Saved hosts**, or enter a trusted SSH alias or `user@host`, or copy [example.toml](example.toml) to `muxroost.toml`, edit the hosts, and run `cargo run -- muxroost.toml`. Only load a configuration you trust. On Linux the default is `/usr/bin/x-terminal-emulator` when available, with `xterm` as fallback. The Linux terminal setting names an executable with an xterm-compatible `-e` option. macOS uses Terminal.app.
+Start with `cargo run` and choose a literal alias from `~/.ssh/config` under **Saved hosts**, or enter a trusted SSH alias or `user@host`, or copy [example.toml](example.toml) to `muxroost.toml`, edit the hosts, and run `cargo run -- muxroost.toml`. To override the SSH account for an IP address, enter the IP under Host and fill in Username. Leave Username empty to use your SSH config or a combined `user@host` destination. Only load a configuration you trust. On Linux the default is `/usr/bin/x-terminal-emulator` when available, with `xterm` as fallback. The Linux terminal setting names an executable with an xterm-compatible `-e` option. macOS uses Terminal.app.
 
 - Click **MuxRoost** to collapse or expand the panel. **Pin** requests always-on-top where supported. Use normal minimize for unobstructed video.
 - **Preview** reads a snapshot. **Open here** attaches an interactive tab. **External** opens a separate client. Both attach to the session, which can affect the layout and active window across clients.

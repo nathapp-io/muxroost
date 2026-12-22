@@ -39,11 +39,45 @@ pub fn valid(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-pub fn destination(s: &str) -> bool {
-    match s.split_once('@') {
-        Some((user,host)) => valid(user) && valid(host),
-        None => valid(s),
+// Parse the text field and configured destinations through one path.
+// Keep validation strict before interpolating a destination into a command.
+pub fn parse_destination(raw: &str, username: &str) -> Result<String, String> {
+    let trim = |c: char| c.is_whitespace() || matches!(c, '\u{feff}' | '\u{200b}');
+    let input = raw.trim_matches(trim);
+    let input = match input.strip_prefix("ssh") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start_matches(trim),
+        _ => input,
+    };
+    fn check(part: &str, value: &str) -> Result<(), String> {
+        if valid(value) { return Ok(()); }
+        if value.is_empty() { return Err(format!("Enter an SSH {part}.")); }
+        if value.len() > 128 { return Err(format!("SSH {part} exceeds 128 bytes.")); }
+        if let Some((i, c)) = value.chars().enumerate().find(|(i,c)| {
+            !(c.is_ascii_alphanumeric() || (*i > 0 && "._-".contains(*c)))
+        }) {
+            return Err(format!("SSH {part} contains an unsupported character at position {} (U+{:04X}). Use letters or digits first, then letters, digits, dots, underscores or hyphens.", i + 1, c as u32));
+        }
+        Err(format!("Invalid SSH {part}."))
     }
+    let username = username.trim_matches(trim);
+    if let Some((user, host)) = input.split_once('@') {
+        if !username.is_empty() && user.trim_matches(trim) != username {
+            return Err("Two SSH usernames were entered. Clear the optional username or use the same one.".into());
+        }
+        if host.contains('@') { return Err("Enter only one @ between the username and host.".into()); }
+        check("username",user.trim_matches(trim))?;
+        check("host",host.trim_matches(trim))?;
+        Ok(format!("{}@{}",user.trim_matches(trim),host.trim_matches(trim)))
+    } else {
+        check("host",input)?;
+        if username.is_empty() { return Ok(input.to_owned()); }
+        check("username", username)?;
+        Ok(format!("{username}@{input}"))
+    }
+}
+
+pub fn destination(s: &str) -> bool {
+    parse_destination(s, "").is_ok_and(|normalized| normalized == s)
 }
 
 fn parse(line: &str) -> Option<Pane> {
@@ -150,6 +184,20 @@ mod tests {
         }
         h.tmux_path = Some("/custom/tools/tmux".to_string());
         assert_eq!(h.base(), "/custom/tools/tmux");
+    }
+
+    #[test]
+    fn connect_field() {
+        let expected = "exampleuser@192.0.2.201";
+        for raw in [expected, "ssh exampleuser@192.0.2.201", " \u{feff}exampleuser @ 192.0.2.201\u{200b}"] {
+            assert_eq!(parse_destination(raw, "").unwrap(), expected);
+        }
+        assert_eq!(parse_destination("192.0.2.201", "exampleuser").unwrap(), expected);
+        assert!(parse_destination(expected,"different").is_err());
+        assert!(parse_destination("x@y@z", "").is_err());
+        assert!(parse_destination("bad\u{200b}host","").unwrap_err().contains("U+200B"));
+        assert!(parse_destination("192.0.2.201","-bad").is_err());
+        assert!(parse_destination("server;id","").is_err());
     }
 
     #[test]
