@@ -90,33 +90,50 @@ impl App {
         ui.add_space(6.);
         egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("Connect an SSH host");
-            ui.label("Enter a host, IP address or user@host.");
-            ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
+                ui.heading("SSH connection");
                 if !self.aliases.is_empty() {
                     egui::ComboBox::from_id_salt("ssh_hosts")
                         .selected_text("Saved hosts")
                         .show_ui(ui, |ui| {
                             for host in &self.aliases {
-                                if ui.selectable_value(&mut self.alias,host.clone(),host.as_str()).clicked() {self.username.clear();}
+                                if ui.selectable_value(&mut self.alias, host.clone(), host.as_str()).clicked() {
+                                    self.username.clear();
+                                }
                             }
                         });
                 }
-                let input=ui.add(egui::TextEdit::singleline(&mut self.alias)
-                    .hint_text("Host or user@host").desired_width(205.));
-                let user=ui.add(egui::TextEdit::singleline(&mut self.username)
-                    .hint_text("Username (optional)").desired_width(150.));
-                let enter=(input.lost_focus() || user.lost_focus()) && ui.input(|i|i.key_pressed(egui::Key::Enter));
-                let connect=egui::Button::new(egui::RichText::new(" Connect ").color(egui::Color32::BLACK)).fill(accent);
-                if ui.add_enabled(!self.alias.trim().is_empty(),connect).clicked() || enter {
-                    self.text.clear();
-                    match remote::parse_destination(&self.alias, &self.username) {
-                        Ok(alias) => self.add(Host{alias,socket:None,tmux_path:None}),
-                        Err(message) => self.text=message,
-                    }
-                }
             });
+
+            let field = |ui: &mut egui::Ui, label: &str, value: &mut String, example: &str| {
+                let title = ui.label(egui::RichText::new(label).size(16.).strong().color(egui::Color32::WHITE));
+                let border = egui::Stroke::new(1., egui::Color32::from_rgb(110, 133, 155));
+                let response = egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(13, 22, 32))
+                    .stroke(border)
+                    .corner_radius(5)
+                    .inner_margin(9)
+                    .show(ui, |ui| {
+                        let width = ui.available_width();
+                        ui.add(egui::TextEdit::singleline(value)
+                            .frame(false)
+                            .desired_width(width)
+                            .hint_text(egui::RichText::new(example).color(egui::Color32::from_rgb(164, 184, 202))))
+                    }).inner;
+                response.labelled_by(title.id)
+            };
+            let input = field(ui, "Host", &mut self.alias, "Hostname, IP address or SSH alias");
+            let user = field(ui, "Username", &mut self.username, "Optional — use SSH config if blank");
+            let enter = (input.lost_focus() || user.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let connect = egui::Button::new(egui::RichText::new("Connect").strong().color(egui::Color32::BLACK))
+                .fill(accent).min_size(egui::vec2(110., 32.));
+            if ui.add_enabled(!self.alias.trim().is_empty(), connect).clicked() || enter {
+                self.text.clear();
+                match remote::parse_destination(&self.alias, &self.username) {
+                    Ok(alias) => self.add(Host{alias, socket:None, tmux_path:None}),
+                    Err(message) => self.text=message,
+                }
+            }
             if !self.alias.is_empty() {
                 match remote::parse_destination(&self.alias, &self.username) {
                     Ok(target) => { ui.weak(format!("SSH destination   {target}")); }
