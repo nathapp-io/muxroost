@@ -10,7 +10,17 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the exact event commit
+        run: |
+          set -eu
+          case "${GITHUB_SHA}" in
+            ????????????????????????????????????????) git init ;;
+            *) git init --object-format=sha256 ;;
+          esac
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git fetch --no-tags origin "$GITHUB_REF"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Linux dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tmux libwayland-dev libxkbcommon-dev libgl1-mesa-dev
@@ -23,7 +33,7 @@ jobs:
       - run: cargo build --release
       - name: Package preview
         run: sh scripts/package.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: muxroost-${{ matrix.os }}
           path: dist/*.tar.gz

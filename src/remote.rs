@@ -21,6 +21,16 @@ pub struct Pane {
     pub window: u64,
     pub pane: u64,
     pub title: String,
+    pub event: String,
+}
+
+impl Pane {
+    pub fn state(&self) -> &str {
+        match self.event.split_once(':') {
+            Some((state @ ("working" | "waiting" | "done" | "error"), id)) if valid(id) => state,
+            _ => "",
+        }
+    }
 }
 
 pub fn valid(s: &str) -> bool {
@@ -29,17 +39,18 @@ pub fn valid(s: &str) -> bool {
 }
 
 fn parse(line: &str) -> Option<Pane> {
-    let mut fields = line.splitn(5, ' ');
+    let mut fields = line.splitn(6, ' ');
     Some(Pane {
         server: fields.next()?.parse().ok()?,
         session: fields.next()?.strip_prefix('$')?.parse().ok()?,
         window: fields.next()?.strip_prefix('@')?.parse().ok()?,
         pane: fields.next()?.strip_prefix('%')?.parse().ok()?,
+        event: fields.next()?.chars().take(150).collect(),
         title: fields.next()?.chars().filter(|c| !c.is_control()).take(120).collect(),
     })
 }
 
-pub const LIST: &str = "list-panes -a -F '#{pid} #{session_id} #{window_id} #{pane_id} #{session_name} #{pane_current_command}'";
+pub const LIST: &str = "list-panes -a -F '#{pid} #{session_id} #{window_id} #{pane_id} #{@muxroost} #{session_name} #{pane_current_command}'";
 
 impl Host {
     pub fn base(&self) -> String {
@@ -97,7 +108,7 @@ mod tests {
     fn untrusted_names() {
         for s in ["-oProxyCommand", "a;id", "bad host", "", "a\nb", "$(cmd)"] { assert!(!valid(s)); }
         let h=Host{alias:"dev-host".into(),socket:Some("work".into())};
-        let p=parse("123 $2 @1 %3 name with spaces bash").unwrap();
+        let p=parse("123 $2 @1 %3  name with spaces bash").unwrap();
         assert!(h.attach(&p).ends_with("tmux -L work attach-session -t '$2'"));
         assert!(parse("123 $2; @1 %3 shell").is_none());
     }
