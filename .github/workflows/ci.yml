@@ -29,7 +29,7 @@ jobs:
           VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
-          d=$(mktemp -d)
+          d=$(mktemp -d "$HOME/loopback.XXXXXXXX")
           cd "$d"
           trap 'if [ -f "$d/sshd.pid" ]; then sudo kill "$(cat "$d/sshd.pid")" || true; fi; tmux kill-server 2>/dev/null || true; rm -rf "$d"' EXIT
           export TMUX_TMPDIR="$d"
@@ -44,6 +44,7 @@ jobs:
           HostKey $d/host
           PidFile $d/sshd.pid
           AuthorizedKeysFile $d/client.pub
+          UsePAM yes
           PasswordAuthentication no
           KbdInteractiveAuthentication no
           AuthenticationMethods publickey
@@ -70,7 +71,7 @@ jobs:
           chmod 700 bin/ssh
           export PATH="$d/bin:$PATH"
           for s in alpha beta; do
-              ssh -T -oBatchMode=yes looptest "tmux new-session -d -s $s 'echo readytest; exec bash --norc'"
+              ssh -T -oBatchMode=yes looptest "tmux new-session -d -s $s 'echo readytest; exec bash --norc'" || { sudo tail "$d/server.log"; exit 1; }
           done
           ssh -T -oBatchMode=yes looptest 'tmux list-sessions'
           tmux list-sessions
