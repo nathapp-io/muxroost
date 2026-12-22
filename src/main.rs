@@ -33,6 +33,10 @@ impl App {
         app
     }
     fn add(&mut self,host:Host){
+        if host.tmux_path.as_deref().is_some_and(|p| !remote::valid_tmux_path(p)) {
+            self.text="tmux_path must be an absolute executable path ending in /tmux, without spaces or shell syntax.".into();
+            return;
+        }
         if !remote::destination(&host.alias) || host.socket.as_deref().is_some_and(|s|!valid(s)){
             self.text="Use a simple SSH alias and socket name.".into();return;
         }
@@ -102,7 +106,7 @@ impl App {
                 if ui.add_enabled(!self.alias.trim().is_empty(),connect).clicked() || enter {
                     let alias=self.alias.trim().trim_start_matches("ssh ").trim().to_owned();
                     self.text.clear();
-                    self.add(Host{alias,socket:None});
+                    self.add(Host{alias,socket:None,tmux_path:None});
                 }
             });
         });

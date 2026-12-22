@@ -12,6 +12,7 @@ pub struct Config {
 pub struct Host {
     pub alias: String,
     pub socket: Option<String>,
+    pub tmux_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +60,28 @@ fn parse(line: &str) -> Option<Pane> {
 
 pub const LIST: &str = "list-panes -a -F '#{pid} #{session_id} #{window_id} #{pane_id} #{@muxroost} #{session_name} #{pane_current_command}'";
 
+// Set PATH only on the remote command. Preserve the user's search order and
+// never source an interactive profile or retry a mutating tmux command.
+const DEFAULT_TMUX: &str = r#"PATH="${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:$HOME/bin:$HOME/.nix-profile/bin" tmux"#;
+
+pub fn valid_tmux_path(path: &str) -> bool {
+    path.starts_with('/') && path.ends_with("/tmux")
+        && path[1..].split('/').all(|part| {
+            !matches!(part, "" | "." | "..") &&
+                part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+        })
+}
+
 impl Host {
     pub fn base(&self) -> String {
         assert!(destination(&self.alias));
+        let executable = match self.tmux_path.as_deref() {
+            Some(path) => { assert!(valid_tmux_path(path)); path }
+            None => DEFAULT_TMUX,
+        };
         match &self.socket {
-            Some(s) => { assert!(valid(s)); format!("tmux -L {s}") }
-            None => "tmux".into(),
+            Some(s) => { assert!(valid(s)); format!("{executable} -L {s}") }
+            None => executable.into(),
         }
     }
 
@@ -118,12 +135,30 @@ impl Host {
 mod tests {
     use super::*;
     #[test]
+    fn resolve_tmux_without_interactive_profiles() {
+        let mut h = Host { alias: "fixture".into(), socket: None, tmux_path: None };
+        for shell in ["/bin/sh", "/bin/zsh"] {
+            if !std::path::Path::new(shell).exists() { continue; }
+            let out = std::process::Command::new(shell)
+                .env("PATH", "/nonexistent").arg("-c")
+                .arg(format!("{} -V", h.base())).output().unwrap();
+            assert!(out.status.success(), "{shell}: {:?}", out.stderr);
+            assert!(out.stdout.starts_with(b"tmux "));
+        }
+        for bad in ["tmux", "/tmp/../tmux", "/tmp/$(id)/tmux", "/tmp/a;id/tmux", "/bin/sh"] {
+            assert!(!valid_tmux_path(bad));
+        }
+        h.tmux_path = Some("/custom/tools/tmux".to_string());
+        assert_eq!(h.base(), "/custom/tools/tmux");
+    }
+
+    #[test]
     fn untrusted_names() {
         for s in ["-oProxyCommand", "a;id", "bad host", "", "a\nb", "$(cmd)"] { assert!(!valid(s)); }
         assert!(destination("dev@build"));
         assert!(!destination("dev@-flag"));
         assert!(!destination("dev@host;id"));
-        let h=Host{alias:"dev-host".into(),socket:Some("work".into())};
+        let h=Host{alias:"dev-host".into(),socket:Some("work".into()),tmux_path:None};
         let p=parse("123 $2 @1 %3  name with spaces bash").unwrap();
         assert!(h.attach(&p).ends_with("tmux -L work attach-session -t '$2'"));
         assert!(parse("123 $2; @1 %3 shell").is_none());
@@ -133,9 +168,9 @@ mod tests {
 #[cfg(test)]
 #[tokio::test]
 async fn background_probe() {
-    let host = Host { alias: "fixture".into(), socket: None };
+    let host = Host { alias: "fixture".into(), socket: None, tmux_path: None };
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock-ssh.sh");
-    let mut test = Host { alias: "fixture".into(), socket: None };
+    let mut test = Host { alias: "fixture".into(), socket: None, tmux_path: None };
     let rows = host.execute(fixture, LIST).await.unwrap();
     assert_eq!(parse(rows.trim()).unwrap().pane, 3);
     test.alias = "offline".into();
