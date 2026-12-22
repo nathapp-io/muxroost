@@ -1,0 +1,6 @@
+/target/
+/muxroost.toml
+.DS_Store
+*.log
+.env
+/dist/
