@@ -1,4 +1,4 @@
-name: Packaged SSH desktop test
+name: Labeled SSH form test
 on: [push]
 permissions:
   actions: read
@@ -13,7 +13,7 @@ jobs:
       matrix:
         include:
           - version: new
-            run: 51047473852
+            run: 51048861384
     steps:
       - uses: actions/download-artifact@v5
         with:
@@ -140,14 +140,24 @@ jobs:
                       return check(clients,lambda s:s in ('alpha','beta'),3)
                   except RuntimeError:pass
               raise RuntimeError('No attached client for '+label)
-          y=160 if sys.argv[1]=='new' else 68
-          click(145,y)
-          x('type','--delay','100','127.0.0.1')
-          click(310,y)
-          x('type','--delay','100',out('id','-un'))
-          time.sleep(.25)
-          print('Typed input:',words()[:24])
-          click(450,y)
+          def labels():
+              ws=words()
+              print("Form:",ws[:24])
+              host=next(y for t,x,y in ws if t=='host')
+              user=next(y for t,x,y in ws if t=='username')
+              assert user > host+45
+              return host,user
+          host,user=labels()
+          print('PASS Host and Username visible on separate rows at startup')
+          click(130,host+34)
+          x('type','--delay','80','127.0.0.1')
+          click(130,user+34)
+          x('type','--delay','80',out('id','-un'))
+          time.sleep(.35)
+          labels()
+          print('PASS both labels remain visible with values')
+          ImageGrab.grab(bbox=(10,10,770,800)).save(os.environ['GITHUB_WORKSPACE']+'/form.png')
+          click(85,user+81)
           find('alpha')
           find('beta')
           print('Connected:',words()[:32])
@@ -195,9 +205,16 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           export XDG_SESSION_TYPE=x11
           timeout 180 xvfb-run -a -s "-screen 0 1280x1024x24" bash -eu -c '
-            "$1" &
+            mkdir -p "$PWD/ui-home/.ssh"
+            cp config "$PWD/ui-home/.ssh/config"
+            HOME="$PWD/ui-home" "$1" &
             pid=$!
             /usr/bin/python3 -u ui.py "$2"
             wait "$pid"
             echo "PASS normal close returned exit code zero"
           ' bash "$binary" "$VERSION"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: connection-form
+          path: form.png
