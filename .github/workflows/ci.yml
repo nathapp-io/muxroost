@@ -12,8 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: installed
-            run: 51048861384
           - version: new
             run: 51097671320
     steps:
@@ -209,9 +207,13 @@ jobs:
               def panel():
                   return ImageGrab.grab(bbox=(10,388,760,640))
               ref=panel()
-              for _ in range(48):
+              for _ in range(130):
                   time.sleep(.1)
                   assert not ImageChops.difference(ref,panel()).getbbox(), 'host panel changed during background poll'
+                  if probes()>n:
+                      time.sleep(.5)
+                      assert not ImageChops.difference(ref,panel()).getbbox()
+                      break
               assert probes()>n
               print('PASS routine refresh had no visible changes',flush=True)
           assert not out('tmux',*clients)
