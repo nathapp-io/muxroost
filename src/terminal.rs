@@ -4,11 +4,11 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::{io::{Read,Write}, sync::{Arc,Mutex,mpsc}, thread};
 
 pub fn args(h:&Host,p:&Pane)->Vec<String>{
-    vec!["-tt".into(),"-oStrictHostKeyChecking=yes".into(),"--".into(),h.alias.clone(),h.attach(p)]
+    vec!["-tt".into(),"-oRemoteCommand=none".into(),"-oStrictHostKeyChecking=yes".into(),"--".into(),h.alias.clone(),h.attach(p)]
 }
 
 pub fn command(h:&Host,p:&Pane)->String{
-    format!("ssh -tt -oStrictHostKeyChecking=yes -- {} \"{}\"",
+    format!("ssh -tt -oRemoteCommand=none -oStrictHostKeyChecking=yes -- {} \"{}\"",
         h.alias,h.attach(p).replace('"',"\\\"").replace('$',"\\$"))
 }
 

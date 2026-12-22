@@ -38,6 +38,13 @@ pub fn valid(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+pub fn destination(s: &str) -> bool {
+    match s.split_once('@') {
+        Some((user,host)) => valid(user) && valid(host),
+        None => valid(s),
+    }
+}
+
 fn parse(line: &str) -> Option<Pane> {
     let mut fields = line.splitn(6, ' ');
     Some(Pane {
@@ -54,7 +61,7 @@ pub const LIST: &str = "list-panes -a -F '#{pid} #{session_id} #{window_id} #{pa
 
 impl Host {
     pub fn base(&self) -> String {
-        assert!(valid(&self.alias));
+        assert!(destination(&self.alias));
         match &self.socket {
             Some(s) => { assert!(valid(s)); format!("tmux -L {s}") }
             None => "tmux".into(),
@@ -66,9 +73,13 @@ impl Host {
     }
 
     pub async fn run(&self, op: &str) -> Result<String, String> {
+        self.execute("ssh", op).await
+    }
+
+    async fn execute(&self, executable: &str, op: &str) -> Result<String, String> {
         let request = async {
-            let mut child = Command::new("ssh")
-                .args(["-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=5",
+            let mut child = Command::new(executable)
+                .args(["-T","-oRemoteCommand=none","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=5",
                     "-oClearAllForwardings=yes","-oForwardAgent=no","--",&self.alias,
                     &format!("{} {op}",self.base())])
                 .kill_on_drop(true).stdin(Stdio::null()).stdout(Stdio::piped())
@@ -82,13 +93,14 @@ impl Host {
             drop(stdout);
             drop(stderr);
             if out.len()>65536 { return Err("Output exceeded 64 KiB".to_string()); }
-            if !child.wait().await.map_err(|_| "SSH failed")?.success() {
-                let e = String::from_utf8_lossy(&err);
-                return Err(if e.contains("Host key verification") || e.contains("Permission denied") || e.contains("IDENTIFICATION HAS CHANGED") {
-                    "Check SSH trust or login"
-                } else if e.contains("no server running") || e.contains("No such file or directory") && e.contains("connecting to") {
-                    "No server"
-                } else { "Offline or tmux unavailable" }.into());
+            let status = child.wait().await.map_err(|_| "SSH failed")?;
+            if !status.success() {
+                let raw = String::from_utf8_lossy(&err);
+                let reason = crate::connect::failure(&raw, status.code());
+                let details: String = raw.chars()
+                    .filter(|c| !c.is_control() || *c == '\n')
+                    .take(1024).collect();
+                return Err(format!("{reason}\nExit {status}\n{}", details.trim()));
             }
             Ok(String::from_utf8_lossy(&out).into_owned())
         };
@@ -97,6 +109,7 @@ impl Host {
 
     pub async fn list(&self) -> Result<Vec<Pane>,String> {
         let data = self.run(LIST).await?;
+        if data.trim().is_empty() { return Err("Unexpected inventory".into()); }
         data.lines().map(|l|parse(l).ok_or_else(|| "Unexpected inventory".to_string())).collect()
     }
 }
@@ -107,9 +120,25 @@ mod tests {
     #[test]
     fn untrusted_names() {
         for s in ["-oProxyCommand", "a;id", "bad host", "", "a\nb", "$(cmd)"] { assert!(!valid(s)); }
+        assert!(destination("dev@build"));
+        assert!(!destination("dev@-flag"));
+        assert!(!destination("dev@host;id"));
         let h=Host{alias:"dev-host".into(),socket:Some("work".into())};
         let p=parse("123 $2 @1 %3  name with spaces bash").unwrap();
         assert!(h.attach(&p).ends_with("tmux -L work attach-session -t '$2'"));
         assert!(parse("123 $2; @1 %3 shell").is_none());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn background_probe() {
+    let host = Host { alias: "fixture".into(), socket: None };
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock-ssh.sh");
+    let mut test = Host { alias: "fixture".into(), socket: None };
+    let rows = host.execute(fixture, LIST).await.unwrap();
+    assert_eq!(parse(rows.trim()).unwrap().pane, 3);
+    test.alias = "offline".into();
+    let err = test.execute(fixture, LIST).await.unwrap_err();
+    assert!(err.starts_with("Unknown SSH host\n") && err.contains("Could not resolve hostname"));
 }
