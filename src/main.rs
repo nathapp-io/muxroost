@@ -1,3 +1,4 @@
+mod alerts;
 mod remote;
 mod terminal;
 use eframe::egui::{self,ViewportCommand as Win};
@@ -6,14 +7,14 @@ use std::{sync::mpsc, time::{Instant,Duration}};
 use terminal::Tab;
 
 struct Server {
-    host: Host, panes: Vec<Pane>, status:String, next:Instant, busy:bool, paused:bool,
+    alerts:alerts::Alerts, host: Host, panes: Vec<Pane>, status:String, next:Instant, busy:bool, paused:bool,
 }
 enum Task { Poll, Preview(Pane), Create(Option<Pane>) }
 struct Reply { id:usize, rows:Result<Vec<Pane>,String>, message:Option<String> }
 struct App {
     runtime:tokio::runtime::Runtime, tx:mpsc::Sender<Reply>, rx:mpsc::Receiver<Reply>,
     servers:Vec<Server>, terminal:String, text:String, alias:String, filter:String,
-    pinned:bool, mini:bool, tabs:Vec<Tab>, selected:Option<usize>,
+    quiet:bool, pinned:bool, mini:bool, tabs:Vec<Tab>, selected:Option<usize>,
 }
 impl App {
     fn new()->Self{
@@ -26,7 +27,7 @@ impl App {
         };
         let mut app=Self{runtime:tokio::runtime::Runtime::new().unwrap(),tx,rx,servers:vec![],
             terminal:config.terminal.unwrap_or_else(||"xterm".into()),text,alias:String::new(),filter:String::new(),
-            pinned:false,mini:false,tabs:vec![],selected:None};
+            quiet:true,pinned:false,mini:false,tabs:vec![],selected:None};
         for h in config.hosts{app.add(h);}
         app
     }
@@ -35,7 +36,7 @@ impl App {
             self.text="Use a simple SSH alias and socket name.".into();return;
         }
         if self.servers.iter().any(|s|s.host.alias==host.alias && s.host.socket==host.socket){return;}
-        self.servers.push(Server{host,panes:vec![],status:"Connecting".into(),next:Instant::now(),busy:false,paused:false});
+        self.servers.push(Server{alerts:Default::default(),host,panes:vec![],status:"Connecting".into(),next:Instant::now(),busy:false,paused:false});
     }
     fn start(&mut self,id:usize,task:Task,ctx:&egui::Context){
         let s=&mut self.servers[id];
@@ -73,7 +74,7 @@ impl App {
     }
     fn dashboard(&mut self,ui:&mut egui::Ui){
         ui.horizontal(|ui|{
-            ui.label("SSH");
+            ui.checkbox(&mut self.quiet, "Quiet");ui.label("SSH");
             ui.add(egui::TextEdit::singleline(&mut self.alias).hint_text("Trusted alias").desired_width(120.));
             if ui.button("Connect").clicked(){let alias=std::mem::take(&mut self.alias); self.add(Host{alias,socket:None});}
         });
@@ -95,12 +96,12 @@ impl App {
             for p in &s.panes{
                 let name=format!("{} · ${} @{} %{}",p.title,p.session,p.window,p.pane);
                 if !name.to_lowercase().contains(&self.filter.to_lowercase()){continue;}
-                ui.label(name);
+                ui.label(format!("{} {}", name,p.state()));
                 ui.add_enabled_ui(!s.busy,|ui|ui.horizontal_wrapped(|ui|{
                     if ui.button("Preview").clicked(){work=Some((id,Task::Preview(p.clone())));}
                     if ui.button("+ Window").clicked(){work=Some((id,Task::Create(Some(p.clone()))));}
                     if ui.button("Open here").clicked(){
-                        let label=format!("{host} · ${}",p.session);
+                        let label=format!("{host} · {} / ${}",p.server,p.session);
                         if let Some(i)=self.tabs.iter().position(|t|t.name==label){self.selected=Some(i);}
                         else if let Some(t)=Tab::open(label,&s.host,p,ui.ctx().clone()){
                             self.selected=Some(self.tabs.len());self.tabs.push(t);
@@ -123,7 +124,7 @@ impl eframe::App for App{
         while let Ok(r)=self.rx.try_recv(){
             let s=&mut self.servers[r.id];s.busy=false;
             s.status=match r.rows{
-                Ok(rows)=>{s.panes=rows;"Online".into()}
+                Ok(rows)=>{if s.alerts.update(&rows) && !self.quiet {alerts::notify();} s.panes=rows;"Online".into()}
                 Err(e)=>{s.panes.clear();s.paused=e.starts_with("Check SSH");self.text.clear();e}
             };
             s.next=Instant::now()+Duration::from_secs(if self.mini||s.status!="Online"{10}else{3});
