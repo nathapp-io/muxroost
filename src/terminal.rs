@@ -9,6 +9,60 @@ use std::{
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+fn encode_key(key: Key, modifiers: egui::Modifiers) -> Option<Vec<u8>> {
+    // xterm CSI modifier parameter, also understood by tmux.
+    let arrow = match key {
+        Key::ArrowUp => Some('A'),
+        Key::ArrowDown => Some('B'),
+        Key::ArrowRight => Some('C'),
+        Key::ArrowLeft => Some('D'),
+        _ => None,
+    };
+    if let Some(direction) = arrow {
+        let code = 1
+            + u8::from(modifiers.shift)
+            + 2 * u8::from(modifiers.alt)
+            + 4 * u8::from(modifiers.ctrl);
+        return Some(
+            if code == 1 {
+                format!("\x1b[{direction}")
+            } else {
+                format!("\x1b[1;{code}{direction}")
+            }
+            .into_bytes(),
+        );
+    }
+    Some(if modifiers.ctrl && (Key::A..=Key::Z).contains(&key) {
+        vec![key as u8 - Key::A as u8 + 1]
+    } else {
+        let seq = match key {
+            Key::F1 => "\x1bOP",
+            Key::F2 => "\x1bOQ",
+            Key::F3 => "\x1bOR",
+            Key::F4 => "\x1bOS",
+            Key::F5 => "\x1b[15~",
+            Key::F6 => "\x1b[17~",
+            Key::F7 => "\x1b[18~",
+            Key::F8 => "\x1b[19~",
+            Key::F9 => "\x1b[20~",
+            Key::F10 => "\x1b[21~",
+            Key::F11 => "\x1b[23~",
+            Key::F12 => "\x1b[24~",
+            Key::Enter => "\r",
+            Key::Tab => "\t",
+            Key::Backspace => "\x7f",
+            Key::Escape => "\x1b",
+            Key::Home => "\x1b[H",
+            Key::End => "\x1b[F",
+            Key::Delete => "\x1b[3~",
+            Key::PageUp => "\x1b[5~",
+            Key::PageDown => "\x1b[6~",
+            _ => return None,
+        };
+        seq.as_bytes().to_vec()
+    })
+}
+
 fn program(h: &Host) -> &'static str {
     if h.local() {
         "/bin/sh"
@@ -59,24 +113,28 @@ pub fn args(h: &Host, p: &Pane) -> Vec<String> {
     if h.local() {
         return vec!["-c".into(), h.attach(p)];
     }
-    vec![
+    let mut args: Vec<_> = h.ssh_port_args().collect();
+    args.extend([
         "-tt".into(),
         "-oRemoteCommand=none".into(),
         "-oStrictHostKeyChecking=yes".into(),
         "--".into(),
         h.alias.clone(),
         h.attach(p),
-    ]
+    ]);
+    args
 }
 
 pub fn command(h: &Host, p: &Pane) -> String {
     if h.local() {
         return h.attach(p);
     }
+    let mut parts = args(h, p);
+    let attach = parts.pop().unwrap();
     format!(
-        "ssh -tt -oRemoteCommand=none -oStrictHostKeyChecking=yes -- {} \"{}\"",
-        h.alias,
-        h.attach(p).replace('"', "\\\"").replace('$', "\\$")
+        "ssh {} \"{}\"",
+        parts.join(" "),
+        attach.replace('"', "\\\"").replace('$', "\\$")
     )
 }
 
@@ -159,50 +217,21 @@ impl Selection {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copy_exact_selection_in_either_direction() {
-        let lines = [
-            "outside".into(),
-            "aβc".into(),
-            "".into(),
-            "some text".into(),
-        ];
-        let a = (1, 1);
-        let b = (3, 4);
-        assert_eq!(Selection { anchor: a, end: b }.text(&lines), "βc\n\nsome");
-        assert_eq!(Selection { anchor: b, end: a }.text(&lines), "βc\n\nsome");
-        assert_eq!(
-            Selection {
-                anchor: a,
-                end: (1, 2)
-            }
-            .text(&lines),
-            "β"
-        );
-        assert_eq!(Selection::default().text(&lines), "");
-    }
-}
-
 pub struct Tab {
     pub name: String,
-    pub server_id: usize,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     screen: Arc<Mutex<vt100::Parser>>,
     input: mpsc::SyncSender<Vec<u8>>,
     size: PtySize,
     pub closed: bool,
-    pub key: (u64, u64, u64),
     paste: Option<String>,
     scroll: usize,
     selection: Selection,
     selected_text: String,
     copied_until: Option<std::time::Instant>,
 }
+
 impl Drop for Tab {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -210,13 +239,18 @@ impl Drop for Tab {
     }
 }
 impl Tab {
-    pub fn open(
-        server_id: usize,
-        name: String,
-        h: &Host,
-        p: &Pane,
-        ctx: egui::Context,
-    ) -> Option<Self> {
+    pub fn open(name: String, h: &Host, p: &Pane, ctx: egui::Context) -> Option<Self> {
+        let mut cmd = CommandBuilder::new(program(h));
+        cmd.args(args(h, p));
+        Self::spawn(name, cmd, ctx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_client(ctx: egui::Context) -> Self {
+        Self::spawn("fixture".into(), CommandBuilder::new("/bin/cat"), ctx).unwrap()
+    }
+
+    fn spawn(name: String, mut cmd: CommandBuilder, ctx: egui::Context) -> Option<Self> {
         let size = PtySize {
             rows: 24,
             cols: 80,
@@ -226,8 +260,6 @@ impl Tab {
         let pair = native_pty_system().openpty(size).ok()?;
         let mut reader = pair.master.try_clone_reader().ok()?;
         let mut writer = pair.master.take_writer().ok()?;
-        let mut cmd = CommandBuilder::new(program(h));
-        cmd.args(args(h, p));
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         cmd.env("TERM", "xterm-256color");
@@ -255,9 +287,7 @@ impl Tab {
             }
         });
         Some(Self {
-            server_id,
             name,
-            key: (p.server, p.started, p.session),
             paste: None,
             master: pair.master,
             child,
@@ -271,13 +301,24 @@ impl Tab {
             copied_until: None,
         })
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, active: bool, font_size: f32) {
-        if !matches!(self.child.try_wait(), Ok(None)) {
+    pub(crate) fn live(&mut self) -> bool {
+        if !self.closed && !matches!(self.child.try_wait(), Ok(None)) {
             self.closed = true;
         }
-        if self.closed {
+        !self.closed
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        active: bool,
+        font_size: f32,
+        background_opacity: f32,
+    ) {
+        if !self.live() {
             ui.label("Disconnected. Close this tab and attach again.");
         }
+        let focused = active && ui.input(|i| i.focused);
         let mut copy_selection = false;
         let mut copy_screen = false;
         ui.horizontal_wrapped(|ui| {
@@ -322,7 +363,7 @@ impl Tab {
                         .clicked();
                 });
             });
-            if send && active && ui.input(|i| i.focused) {
+            if send && focused {
                 let mut bytes = text.as_bytes().to_vec();
                 if self.screen.lock().unwrap().screen().bracketed_paste() {
                     bytes = [b"\x1b[200~".as_slice(), &bytes, b"\x1b[201~"].concat();
@@ -428,7 +469,7 @@ impl Tab {
                                 egui::vec2(cw, ch),
                             ),
                             0.,
-                            *bg,
+                            bg.gamma_multiply(background_opacity),
                         );
                     }
                 }
@@ -489,7 +530,6 @@ impl Tab {
                 );
             }
         }
-        let focused = active && ui.input(|i| i.focused);
         let shortcut = focused
             && ui.input(|i| {
                 i.events.iter().any(|event| match event {
@@ -503,7 +543,9 @@ impl Tab {
                     _ => false,
                 })
             });
-        if copy_screen || ((copy_selection || shortcut) && !self.selected_text.is_empty()) {
+        if focused
+            && (copy_screen || ((copy_selection || shortcut) && !self.selected_text.is_empty()))
+        {
             let text = if copy_screen {
                 lines.join("\n").trim_end_matches('\n').to_owned()
             } else {
@@ -513,7 +555,7 @@ impl Tab {
             self.copied_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
             ui.ctx().request_repaint();
         }
-        if self.scroll == 0 && !hide_cursor {
+        if focused && self.scroll == 0 && !hide_cursor {
             let pos = area.min + egui::vec2(c as f32 * cw, (r + 1) as f32 * ch - 2.);
             ui.painter().line_segment(
                 [pos, pos + egui::vec2(cw, 0.)],
@@ -564,39 +606,10 @@ impl Tab {
                     modifiers,
                     ..
                 } => {
-                    if modifiers.ctrl && (Key::A..=Key::Z).contains(&key) {
-                        vec![key as u8 - Key::A as u8 + 1]
-                    } else {
-                        let seq = match key {
-                            Key::F1 => "\x1bOP",
-                            Key::F2 => "\x1bOQ",
-                            Key::F3 => "\x1bOR",
-                            Key::F4 => "\x1bOS",
-                            Key::F5 => "\x1b[15~",
-                            Key::F6 => "\x1b[17~",
-                            Key::F7 => "\x1b[18~",
-                            Key::F8 => "\x1b[19~",
-                            Key::F9 => "\x1b[20~",
-                            Key::F10 => "\x1b[21~",
-                            Key::F11 => "\x1b[23~",
-                            Key::F12 => "\x1b[24~",
-                            Key::Enter => "\r",
-                            Key::Tab => "\t",
-                            Key::Backspace => "\x7f",
-                            Key::Escape => "\x1b",
-                            Key::ArrowUp => "\x1b[A",
-                            Key::ArrowDown => "\x1b[B",
-                            Key::ArrowRight => "\x1b[C",
-                            Key::ArrowLeft => "\x1b[D",
-                            Key::Home => "\x1b[H",
-                            Key::End => "\x1b[F",
-                            Key::Delete => "\x1b[3~",
-                            Key::PageUp => "\x1b[5~",
-                            Key::PageDown => "\x1b[6~",
-                            _ => continue,
-                        };
-                        seq.as_bytes().to_vec()
-                    }
+                    let Some(bytes) = encode_key(key, modifiers) else {
+                        continue;
+                    };
+                    bytes
                 }
                 _ => continue,
             };
@@ -606,5 +619,57 @@ impl Tab {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_preserve_modifiers() {
+        use egui::Modifiers as M;
+        for (key, suffix) in [
+            (Key::ArrowLeft, "D"),
+            (Key::ArrowRight, "C"),
+            (Key::ArrowUp, "A"),
+            (Key::ArrowDown, "B"),
+        ] {
+            assert_eq!(
+                encode_key(key, M::NONE).unwrap(),
+                format!("\x1b[{suffix}").as_bytes()
+            );
+            assert_eq!(
+                encode_key(key, M::SHIFT).unwrap(),
+                format!("\x1b[1;2{suffix}").as_bytes()
+            );
+            assert_eq!(
+                encode_key(key, M::CTRL | M::SHIFT).unwrap(),
+                format!("\x1b[1;6{suffix}").as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn copy_exact_selection_in_either_direction() {
+        let lines = [
+            "outside".into(),
+            "aβc".into(),
+            "".into(),
+            "some text".into(),
+        ];
+        let a = (1, 1);
+        let b = (3, 4);
+        assert_eq!(Selection { anchor: a, end: b }.text(&lines), "βc\n\nsome");
+        assert_eq!(Selection { anchor: b, end: a }.text(&lines), "βc\n\nsome");
+        assert_eq!(
+            Selection {
+                anchor: a,
+                end: (1, 2)
+            }
+            .text(&lines),
+            "β"
+        );
+        assert_eq!(Selection::default().text(&lines), "");
     }
 }

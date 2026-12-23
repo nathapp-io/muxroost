@@ -15,9 +15,33 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | Six GitHub milestones, nine feature issues and #1 release checklist | Created and assigned |
 
+## 0.3.0 redesign and terminal workspace
+
+**Phases 1–5 implemented. Linux x86_64 builds successfully. Desktop and macOS verification remain open.** Use the [interactive mockup](mockups/muxroost.html) for visual hierarchy and interactions. Follow the [implementation plan for phases 1–5](docs/superpowers/plans/2026-12-23-muxroost-redesign.md) in order. The mockup simulates hosts and restarts. Native behavior takes precedence over demo data.
+
+| Phase | Deliverable | Acceptance |
+|---|---|---|
+| 1. UI foundation | Dark graphite surfaces, mint accents, typography, icons and responsive sidebar | Navigation, hosts, settings, quiet mode and window controls stay reachable at compact widths |
+| 2. Dashboard | Searchable session table, host filters, pinned and attention views, activity history and shared preview | Single click previews, double click opens a tab. Keep pane choice, session and window creation, external handoff and copy attach |
+| 3. Terminal workspace | Dashboard tab, status dots, full terminal tabs, split views and expandable workspace | Two distinct sessions share a view. Only the focused terminal receives input. Switching views preserves clients |
+| 4. Session lifecycle | Protection, explicit kill confirmation, detach, tab restoration and connection preferences | Local and SSH sessions survive ordinary close and exit. A protected or stale target cannot be killed through MuxRoost |
+| 5. Mini view | Compact session list, attention count, pin and expand | Monitoring continues without stealing focus. Expanding restores the previous workspace and size |
+| 6. Release verification | Linux and macOS builds, regressions and physical desktop acceptance | Resume the open P0–P5 checks below and record fresh evidence against the redesigned build |
+
+### Redesign constraints
+
+- Keep Rust/egui, system OpenSSH and tmux on Linux and macOS.
+- Closing a tab, disconnecting a host or quitting only detaches owned clients. Never send exit, Ctrl+C or kill-session during cleanup.
+- Require confirmation for every kill. Protection blocks killing through MuxRoost only.
+- Restore open tabs by default. Automatic SSH reconnection and automatic protection of new sessions default to off.
+- Quiet mode defaults to on. Suppress desktop notifications while retaining visible attention badges.
+- Persist no terminal content, typed input or secrets. Save host profiles only by explicit choice.
+
+Under ordinary tmux persistence settings, remote and local jobs continue after detach. Server shutdown, external termination and tmux policies such as destroy-unattached can still end sessions. A restored SSH tab waits for a connection unless the host was explicitly authorized for startup. Keep existing user-supplied startup configuration supported.
+
 ## 0.2.0 integrated preview
 
-This is the active implementation. Verify the build number in Settings. Use the per-user launcher to avoid starting an earlier extracted copy.
+This is the published baseline. The redesign is now versioned as 0.3.0-preview.1. Verify the build number in Settings. Use the per-user launcher to avoid starting an earlier extracted copy.
 
 | Area | Included in this build | Remaining verification |
 |---|---|---|
@@ -30,7 +54,7 @@ This is the active implementation. Verify the build number in Settings. Use the 
 
 ## Release sequence
 
-Treat each prototype as work in progress until its linked checks pass. Start with desktop focus and SSH recovery. Test external and embedded attachment independently after discovery. Agent integration can proceed alongside terminal tests. Package only verified targets for a stable release.
+The P0–P5 milestones below track release evidence separately from the redesign phases. Carry all open checks forward. Run focused regression tests during each phase, then start full acceptance with desktop focus and SSH recovery. Test external and embedded attachment independently after discovery. Agent integration can proceed alongside terminal tests. Package only verified targets for a stable release.
 
 | Milestone | Issue | Original 0.1 baseline | Acceptance scope |
 |---|---|---|---|
@@ -55,6 +79,12 @@ This consolidates the earlier monitoring plan and SSH proposal. SSH and both ter
 5. **Evidence** — `@muxroost` is an optional pane option with `working`, `waiting`, `done`, `idle` or `error` followed by a colon and event ID. Polling can miss short events. Require explicit lifecycle evidence from future adapters and never infer success from output. Keep notifications generic.
 
 ## Release evidence
+
+Phase 6 started on 2026-12-23 on Ubuntu 24.04.5 x86_64 with Cargo and rustc 1.100.1. The locked offline release build, rustfmt check, Clippy with warnings denied, 51 Rust tests, two Python hook tests and JavaScript syntax check passed. The Linux preview archive passed checksum verification and a temporary per-user install reproduced the release executable and created the launcher.
+
+The sandbox denied socket creation for tmux 3.4, blocking the shell test and requiring the disposable server test to be filtered out. The Xvfb launch failed with XOpenDisplayFailed. Native desktop, real SSH and macOS checks remain open. Commit metadata was unavailable.
+
+Run `sh scripts/verify.sh` on each native target for the automated checks. Record physical acceptance separately.
 
 - Record commit, OS, compositor, tmux version, steps, observed behavior and unresolved risks on the relevant issue. Link the PR and update #1 and this table when checks pass.
 - In a disposable setup, exercise two hosts with overlapping names, 30 panes, one disconnected host, a server restart, linked windows and both terminal modes. Confirm that no user input is replayed.

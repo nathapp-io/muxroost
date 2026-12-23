@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MuxRoost · Desktop concept</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#2b3038;--dim:#a1acbb;--mint:#66e3be;--gold:#ffc16d}
+body{margin:0;background:#111418;color:#eff4fa;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+button,input,select{font:inherit;color:inherit;border:none;border-radius:7px;background:none;min-width:0}
+button,.flex,header,footer,.title,.bar,label{display:flex;align-items:center;gap:10px}
+button{height:36px;padding:0 11px;cursor:pointer;white-space:nowrap;justify-content:center;font-weight:500}
+button:hover,.row:hover{background:#ffffff0c;color:white}
+:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
+svg{width:17px;height:17px;flex:none}
+small,.dim{color:var(--dim)}
+small{font-size:12px}
+.fill{flex:1;min-width:0}
+.primary{background:var(--mint);color:#092820;font-weight:650;padding:0 15px}
+.primary:hover{background:#90f5d9;color:#102a24}
+.outline,input,select{background:#1d2229;border:1px solid #373e48}
+.icon{width:35px;color:var(--dim);padding:0}
+#app{height:100dvh;display:grid;grid-template-columns:222px minmax(0,1fr)}
+aside{background:#171b21;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 13px 13px;overflow:auto}
+.brand{font-size:19px;font-weight:700;height:80px;letter-spacing:-.6px;padding:0 9px;flex:none}
+.brand svg{width:34px;height:34px}
+nav>button,aside>button{width:100%;justify-content:start;color:#c3cbd5;height:41px;gap:11px;margin-bottom:3px}
+nav button.selected{background:#203933;color:var(--mint)}
+nav button.selected small{color:inherit}
+nav button small{margin-left:auto}
+nav .warn{color:var(--gold);background:#433424;padding:0 6px;border-radius:5px}
+.hostTitle{margin:24px 0 6px 11px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:1.2px;font-weight:650}
+.dot{border-radius:50%;width:7px;height:7px;display:inline-block;flex:none;background:currentColor}
+.switch{margin-left:auto;border-radius:14px;width:28px;background:#404852;padding:3px}
+.switch:before{content:'';display:block;width:11px;height:11px;background:white;border-radius:50%}
+.on{background:var(--mint)}
+.on:before{margin-left:auto;background:#10241f}
+main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:auto}
+header{height:66px;flex:none;padding:0 26px;border-bottom:1px solid var(--line)}
+label{padding:0 10px;border:1px solid #313740;border-radius:8px;height:36px;background:#191e24;color:var(--dim);width:min(420px,60%)}
+label input{background:none;border:0;flex:1;color:white;outline:none!important}
+label:focus-within{border-color:var(--mint)}
+input::placeholder{color:#96a1af}
+kbd{font:12px monospace;padding:2px 6px;border:1px solid #3a414a;border-radius:4px}
+.title{padding:21px 27px 17px}
+h1,h2{margin:0;font-size:24px;letter-spacing:-.65px}
+#count{font-size:13px;color:#bfc7d0;background:#272d34;padding:2px 8px;border-radius:6px}
+#table{overflow:auto;min-height:168px;flex:1 0 min(432px,48vh)}
+.row{display:grid;grid-template-columns:minmax(150px,1.55fr) 1fr 1fr 1fr 1.35fr 36px;gap:12px;padding:0 25px;align-items:center;height:clamp(52px,6.9vh,68px);border-bottom:1px solid #252a31;color:#c6ced8;font-size:13px}
+.head,.head:hover{position:sticky;top:0;background:#161a1f;color:var(--dim);font-size:12px;height:36px;z-index:1;border-block:1px solid var(--line)}
+.row.active{background:#192d2b;box-shadow:inset 3px 0 var(--mint)}
+.name{font-weight:600;font-size:14px;color:#f0f4f9;justify-content:start;padding:0}
+.clip{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.tile{width:32px;height:32px;display:grid;place-items:center;background:color-mix(in srgb,currentColor 12%,transparent);border-radius:8px;flex:none}
+.tile svg{width:19px;height:19px}
+.state{font-size:13px;gap:7px;font-weight:500}
+.Working{color:var(--mint)}.Waiting{color:var(--gold)}.Error{color:#ff898e}.Idle{color:var(--dim)}.Done{color:#90baff}
+.wave{width:55%;height:26px}
+.age{font-size:12px;white-space:nowrap;color:#acb7c4}
+.star{justify-self:end}
+.pinned{color:var(--gold)}
+.pinned svg{fill:currentColor}
+#preview{min-height:250px;flex:1.3 0 31vh;display:flex;flex-direction:column;background:#0b0e12;border-top:1px solid #38414b}
+.bar{background:#191e24;min-height:52px;padding:7px 24px;gap:9px;border-bottom:1px solid var(--line)}
+.bar button,header button{font-size:13px}
+.live{font:11px monospace;color:var(--mint);gap:6px}
+pre{font:13px/1.65 'SFMono-Regular',Consolas,'Liberation Mono',monospace;margin:0;padding:16px 28px;flex:1 0 148px;overflow:auto;height:0;color:#d4dce5}
+pre b{color:var(--mint)}pre i{font-style:normal;color:#90baff}pre em{color:var(--gold);font-style:normal}
+footer{padding:0 26px;min-height:29px;background:#161a20;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+dialog{background:#191e24;color:inherit;border:1px solid #39414c;border-radius:14px;width:min(400px,94%);padding:24px;box-shadow:0 20px 80px #0009}
+dialog::backdrop{background:#05080bbd}
+dialog h2{font-size:20px;margin-bottom:18px}
+dialog input,select{display:block;width:100%;padding:9px;margin:6px 0 16px;background:#111418}
+dialog p{color:#bcc6d1}
+.actions{justify-content:end;margin-top:22px}
+.empty{padding:32px;text-align:center;color:var(--dim)}
+#mini,#menu,.mini #app{display:none}
+body.mini{background:#080b0e}
+.mini #mini{display:block;width:min(380px,96vw);margin:6vh auto;background:#171b21;border:1px solid #343e46;border-radius:14px;overflow:hidden;box-shadow:0 24px 70px #0008}
+#mini .brand{height:56px;font-size:16px}
+#mini>button{width:100%;border-radius:0;border-top:1px solid var(--line);height:44px;padding:0 16px}
+@media(max-width:1100px){#app{grid-template-columns:195px minmax(0,1fr)}.row{padding:0 16px;gap:7px}.bar{padding:7px 14px;gap:6px}.age,.optional{display:none}.wave{width:90%}}
+@media(max-width:940px){#app{display:block}main{height:100%}aside{display:none}#menu{display:flex}.show aside{display:flex;position:fixed;inset:0 auto 0 0;width:220px;z-index:4;box-shadow:0 0 0 100vw #0008}header{padding:0 12px}.title{padding:16px}label{flex:1}}
+@media(max-width:720px){.row{grid-template-columns:1.4fr 1fr 94px 32px}.activity,.extra{display:none}.bar{flex-wrap:wrap}.bar strong{max-width:35vw}.title h1{font-size:20px}pre{padding:14px}footer{padding:0 14px}kbd{display:none}}
+@media(max-width:510px){.row{grid-template-columns:1fr 85px 32px;padding:0 10px}.host,.wide,#count{display:none}.title{gap:7px}.primary{padding:0 10px;font-size:13px}.name{gap:7px}.bar{gap:4px}.title h1{font-size:18px}label{width:0}}
+#tabs{display:flex;align-items:center;min-height:46px;flex:none;overflow:auto;background:#14181d;border-bottom:1px solid var(--line)}
+.tab{display:flex;align-items:center;border-right:1px solid var(--line);color:#adb9c8;flex:none;height:46px}
+.tab.current{box-shadow:inset 0 -2px var(--mint);color:white;background:#20262d}
+.tab button{font-size:13px}
+.tab .icon{width:30px;margin-right:4px}
+.tab .icon:hover{background:#37414a}
+#desk{display:none}
+.inTerm #desk{display:flex;flex:1;min-height:0;flex-direction:column}
+.inTerm main>header,.inTerm main>.title,.inTerm #table,.inTerm #preview{display:none!important}
+.expanded #app{grid-template-columns:1fr}.mini #app{display:none}
+.expanded aside{display:none}
+.panes{display:flex;flex:1;min-height:0;background:#0b0e12}
+.pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.pane+.pane{border-left:1px solid #404954}
+.pane:focus-within .paneHead{box-shadow:inset 0 2px var(--mint)}
+.paneHead{padding:6px 14px;min-height:48px;background:#151a20;border-bottom:1px solid var(--line);gap:6px}
+.paneHead .icon{width:29px}
+.screen{overflow:auto;flex:1;min-height:0;padding:22px;font-family:monospace}
+.screen pre{height:auto;padding:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:inherit}
+.prompt{margin-top:16px;color:var(--mint)}
+.prompt input{background:transparent;border:0;outline:0;flex:1;border-radius:0;color:white}
+.toolbar{padding:6px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:#191e24;gap:4px}
+.toolbar button,.paneHead button{font-size:13px}
+.lock svg{color:var(--mint);width:14px}
+.row .name{gap:7px}
+.row .name .clip{min-width:0}
+.row .flex:last-child{gap:0}
+.row .icon{width:30px}
+@media(min-width:721px){.row{grid-template-columns:minmax(178px,1.65fr) 1fr 1fr 1fr 1.35fr 60px}}
+@media(max-width:720px){.row{grid-template-columns:1.4fr 1fr 86px 60px}.panes{flex-direction:column}.pane+.pane{border:0;border-top:1px solid var(--line)}.screen{padding:12px}.toolbar{padding:4px}.paneHead{padding:4px 8px}}
+@media(max-width:510px){.row{grid-template-columns:1fr 74px 56px}.row .tile{display:none}.row .icon{width:27px}.row .name{font-size:13px}}
+dialog .option{width:100%;justify-content:start;gap:12px;height:38px}
+dialog .option input{width:16px;margin:0;accent-color:var(--mint)}
+dialog label.option{background:none;border:0;color:inherit;padding:0;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+.danger{color:#ff9094}
+dialog hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+#toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);background:#203933;border:1px solid #366054;color:#a6ffe3;padding:10px 18px;border-radius:8px;pointer-events:none}
+#toast:empty{display:none}
+#closed{margin:12vh auto;width:min(390px,92vw);text-align:center}
+#closed button{margin:20px auto}
+[hidden]{display:none!important}
+.drawer{display:none}
+@media(max-width:940px){.drawer{display:flex}.toolbar [aria-label="Toggle sidebar"]{display:none}.show aside{display:flex}}
+#tabs{min-height:47px}
+.tab:first-child{position:sticky;left:0;background:#14181d;z-index:2}
+@media(max-width:510px){.tab:first-child{position:static}}
+</style>
+<div id="app">
+<aside>
+<div class="brand flex"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+ <rect width="128" height="128" rx="27" fill="#0c121d"/>
+ <rect x="16" y="22" width="96" height="84" rx="12" fill="#192435" stroke="#67e1c4" stroke-width="5"/>
+ <path d="M17 42h94M75 43v62M77 74h33" stroke="#67e1c4" stroke-width="5"/>
+ <path d="M31 58l13 13-13 13M48 85h13" fill="none" stroke="#ecf3fc" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"/>
+ <circle cx="29" cy="32" r="3" fill="#ffc56e"/>
+</svg>
+ MuxRoost</div>
+<nav id="nav"></nav>
+<div style="margin-top:auto;padding-top:22px"></div>
+<button onclick="quitDemo()"><span data-i="power"></span>Quit demo</button><button id="quiet"></button>
+<button onclick="settings()"><span data-i="gear"></span>Settings</button>
+</aside>
+<main><div id="tabs"></div><section id="desk"></section>
+<header><button id="menu" class="icon" aria-label="Navigation" onclick="document.body.classList.add('show')">☰</button>
+<label><span data-i="search"></span><input type="search" id="query" placeholder="Search sessions, hosts, commands…" aria-label="Search"><kbd>/</kbd></label>
+<span class="fill"></span><button onclick="compact()" class="dim"><span data-i="mini"></span>Mini view</button>
+</header>
+<div class="title"><h1 class="clip" id="heading"></h1><span id="count"></span><span class="fill"></span><button class="primary" onclick="createItem(false)"><span data-i="plus"></span>New session</button></div>
+<section id="table" aria-label="Sessions"></section>
+<section id="preview" aria-label="Session preview"></section>
+<footer><span class="Working dot"></span><span id="summary"></span><span class="fill"></span><span class="extra">MuxRoost 0.2.0 ·</span> Demo data</footer>
+</main>
+</div>
+<div id="mini"></div>
+<div id="toast" role="status"></div><section id="closed" hidden><h1>MuxRoost closed</h1><p class="dim" id="survival"></p><button class="primary" onclick="reopen()">Reopen MuxRoost</button><small>Simulated exit · Reload the page to reset the demo.</small></section><dialog id="modal"></dialog>
+<script>
+const $=id=>document.getElementById(id)
+const paths={
+ power:'M12 2v10M6 5a9 9 0 1 0 12 0',more:'M5 12h.5M12 12h.5M19 12h.5',close:'M6 6l12 12M6 18L18 6',split:'M2 4h20v16H2zM12 4v16',lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
+ search:'M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
+ mini:'M3 4h18v16H3z M12 11h9v9h-9z',
+ plus:'M5 12h14M12 5v14',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ bell:'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4z M10 20q2 3 4 0',
+ star:'M12 2l3.1 6.5 7 1-5.05 5 1.2 7L12 18l-6.25 3.5 1.2-7-5.05-5 7-1z',
+ server:'M3 4h18v6H3zM3 14h18v6H3zM6 7h1M6 17h1',
+ pc:'M2 4h20v13H2zM12 17v4M8 21h8',moon:'M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z',
+ gear:'M10 2h4l.6 2.5 2.3 1.3 2.5-.7 2 3.5-1.9 1.8v3.2l1.9 1.8-2 3.5-2.5-.7-2.3 1.3L14 22h-4l-.6-2.5-2.3-1.3-2.5.7-2-3.5 1.9-1.8v-3.2L2.6 8.6l2-3.5 2.5.7 2.3-1.3z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+ term:'M4 6l6 6-6 6M12 18h8',code:'M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18',
+ branch:'M6 3v12M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M18 9q0 9-9 9',
+ layers:'M12 2l10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5',
+ db:'M3 6a9 4 0 1 1 18 0 9 4 0 1 1-18 0M3 6v12a9 4 0 0 0 18 0V6M3 12a9 4 0 0 0 18 0',
+ pulse:'M2 12h5l3-9 4 18 3-9h5',out:'M14 3h7v7M21 3L11 13M10 5H4v15h15v-6',
+ copy:'M9 9h12v12H9zM5 15H3V3h12v2',pause:'M8 5v14M16 5v14',play:'M6 4l13 8-13 8z',expand:'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6'
+}
+const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[k]}"/></svg>`
+document.querySelectorAll('[data-i]').forEach(el=>el.outerHTML=icon(el.dataset.i))
+const btn=(k,label,fn,cls='')=>`<button class="icon ${cls}" aria-label="${label}" title="${label}" onclick="${fn}">${icon(k)}</button>`
+const hosts=['Local','dev-box','build-01','staging']
+const sessions=[
+ ['api-refactor',1,'Claude Code','Working','2s ago','code','#6de2c1',true,`<b>❯</b> claude <i>"Refactor the authentication middleware"</i>
+
+<b>●</b> Updated <i>src/middleware/auth.ts</i>  <b>+24</b> <span class="Error">−12</span>
+<b>●</b> Running <em>npm test -- auth</em>
+  ├─ <b>PASS</b>  tests/auth/session.test.ts  <span class="dim">(12 tests)</span>
+  └─ <b>PASS</b>  tests/auth/token.test.ts    <span class="dim">(8 tests)</span>
+<em>✳</em> Checking remaining callers…`],
+ ['web-client',0,'Codex','Waiting','48s ago','layers','#b29afa',true,`<b>❯</b> codex
+<i>Updated the responsive navigation in Header.tsx.</i>
+
+<em>Would you like to run npm run build?</em>
+  1. Yes
+  2. No, explain what to change`],
+ ['deploy-worker',2,'bash','Working','5s ago','term','#83baff',false,`<b>❯</b> ./deploy.sh --dry-run
+<b>✓</b> Validated configuration
+<b>✓</b> Built worker image
+<i>→</i> Checking service health…`],
+ ['db-migration',3,'psql','Error','3m ago','db','#ff959e',false,`<b>❯</b> psql -f 012_orders.sql
+BEGIN
+<span class="Error">ERROR: relation "orders" already exists</span>
+ROLLBACK`],
+ ['cli-tools',1,'OpenCode','Done','12m ago','branch','#efb372',false,`<b>❯</b> opencode
+<b>✓</b> Added shell completion for zsh and bash.
+<b>✓</b> 32 tests passed.
+<i>Ready for review.</i>`],
+ ['server-logs',3,'tail','Idle','26m ago','pulse','#93b4cb',false,`<b>❯</b> tail -f service.log
+<i>09:15:29</i> GET /health   200  4ms
+<i>09:15:50</i> GET /status   200  7ms`]
+].map(([name,h,cmd,state,age,tile,color,pin,log],id)=>({name,h,cmd,state,age,tile,color,pin,log,id}))
+let scope='All sessions',selected=0,quiet=true,paused=false,size=13
+const filters=['All sessions','Needs attention','Pinned']
+const matches=(s,f)=>!s.dead&&(f===filters[0]|| (f===filters[1]?!offline.has(s.h)&&!s.muted&&['Waiting','Error'].includes(s.state):f===filters[2]?s.pin:s.h===f))
+const label=f=>hosts[f]??f
+const state=s=>`<span class="state flex ${s.state}"><span class="dot"></span>${s.state}</span>`
+const tile=s=>`<span class="tile" style="color:${s.color}">${icon(s.tile)}</span>`
+function wave(s){
+ if(offline.has(s.h))return '<small>—</small>' 
+ const samples=['22135739644977358364229564793564','22638657285673233111111111111111','11222356211635792344756534965383','11233554323592671111111111111111','11234656335932753654221111111111','11111211111121111111111111111111'][s.id]||'1'.repeat(32)
+ return `<svg class="wave ${s.state}" aria-label="Recent activity" viewBox="0 0 96 24">${[...samples].map((n,i)=>`<path d="M${i*3+1} ${12-n}v${2*n}" stroke="currentColor" stroke-width="2" opacity="${n==1 ? .4 : .9}"/>`).join('')}</svg>`
+}
+function choose(f){active=null;second=null;document.body.classList.remove('expanded');scope=f;$('query').value='';document.body.classList.remove('show');render()}
+function pick(id){
+ selected=id;paused=false
+ document.querySelectorAll('.row[data-id]').forEach(row=>{
+ row.classList.toggle('active',+row.dataset.id===id)
+ row.querySelector('button').setAttribute('aria-pressed',+row.dataset.id===id)
+ })
+ preview()
+}
+function pin(id){sessions[id].pin=!sessions[id].pin;render()}
+function render(){
+ const nav=(f,k)=>`<button class="${scope===f?'selected':''}" onclick='choose(${JSON.stringify(f)})'>${icon(k)}<span class="clip">${label(f)}</span>${typeof f==='number'?`<span class="dot ${offline.has(f)?'Idle':'Working'}" title="${offline.has(f)?'Disconnected':'Connected'}"></span>`:''}<small class="${f===filters[1]?'warn':''}">${sessions.filter(s=>matches(s,f)).length}</small></button>`
+ $('nav').innerHTML=filters.map((f,i)=>nav(f,['grid','bell','star'][i])).join('')+`<div class="flex hostTitle"><span class="fill">Hosts</span>${btn('plus','Add host','createItem(true)')}</div>`+hosts.map((_,i)=>nav(i,i?'server':'pc')).join('')
+ $('quiet').innerHTML=icon('moon')+`Quiet mode <span class="switch ${quiet?'on':''}"></span>`
+ $('quiet').setAttribute('aria-pressed',quiet)
+ $('summary').textContent=`${hosts.length-offline.size} hosts connected · ${alive().length} sessions`
+ const q=$('query').value.trim().toLowerCase()
+ const list=sessions.filter(s=>matches(s,scope)&&[s.name,s.cmd,hosts[s.h],s.state].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.pin-a.pin)
+ if(!list.some(s=>s.id===selected)){selected=list[0]?.id;paused=false}
+ $('heading').textContent=label(scope)
+ $('count').textContent=list.length
+ $('table').innerHTML=`<div class="row head"><span>Session</span><span class="host">Host</span><span class="extra">Command</span><span>Status</span><span class="activity">Activity</span><span></span></div>`+list.map(s=>`<div class="row ${s.id===selected?'active':''}" data-id="${s.id}" style="cursor:pointer" onclick="pick(${s.id})" ondblclick="attach(${s.id})"><button class="name" aria-pressed="${s.id===selected}">${tile(s)}<span class="clip" title="${s.name}">${s.name}</span>${lock(s)}</button><span class="host clip">${hosts[s.h]}</span><span class="extra clip">${s.cmd}</span>${statusOf(s)}<span class="activity flex">${wave(s)}<span class="age">${offline.has(s.h)?'':s.age}</span></span><span class="flex" ondblclick="event.stopPropagation()">${btn('star',(s.pin?'Unpin ':'Pin ')+s.name,`event.stopPropagation();pin(${s.id})`,'star '+(s.pin?'pinned':''))}${btn('more','Actions for '+s.name,`event.stopPropagation();actions(${s.id})`)}</span></div>`).join('')+(!list.length?'<div class="empty">No matching sessions.<button style="margin:10px auto" onclick="choose(filters[0])">Show all sessions</button></div>':'')
+ preview();workspace()
+}
+function preview(){
+ const s=sessions[selected]
+ $('preview').style.display=s?'':'none'
+ if(!s)return
+ if(offline.has(s.h)){
+ $('preview').innerHTML=offlinePanel(s)
+ return
+ }
+ $('preview').innerHTML=`<div class="bar">${icon('term')}<strong class="clip">${s.name}</strong><small class="optional clip">${hosts[s.h]} / %0</small><span class="live flex"><span class="dot"></span>${paused?'PAUSED':'LIVE'}</span><span class="fill"></span>${btn(paused?'play':'pause',paused?'Resume':'Pause','paused=!paused;preview()')}${btn('copy','Copy output','copyLog()')}<button aria-label="External terminal" class="outline" onclick="terminal(true)">${icon('out')}<span class="wide">External</span></button><button class="primary" onclick="terminal(false)">${icon('term')}Open here</button></div><pre id="output" style="font-size:${size}px">${s.log}</pre>`
+}
+function compact(){
+ document.body.classList.add('mini')
+ $('mini').innerHTML=`<div class="brand flex">${document.querySelector('.brand').innerHTML}<span class="fill"></span><small class="Waiting">${sessions.filter(s=>matches(s,filters[1])).length} need attention</small>${btn('expand','Expand',"document.body.classList.remove('mini')")}</div>`+alive().map(s=>`<button onclick="document.body.classList.remove('mini');choose(filters[0]);pick(${s.id})">${tile(s)}<strong class="clip">${s.name}</strong><small class="clip">${hosts[s.h]}</small><span class="fill"></span>${statusOf(s)}</button>`).join('')
+}
+function dialog(title,body,action,save){
+ const m=$('modal')
+ m.innerHTML=`<form><h2>${title}</h2>${body}<div class="flex actions">${save?'<button type="button" onclick="this.closest(\'dialog\').close()">Cancel</button>':''}<button class="primary">${action}</button></div></form>`
+ m.querySelector('form').onsubmit=e=>{e.preventDefault();if(save?.()!==false)m.close()}
+ m.showModal()
+}
+const prefs={restore:true,reconnect:false,protect:false}
+const offline=new Set(), alive=()=>sessions.filter(s=>!s.dead)
+let tabs=[0,1],active=null,second=null,timer
+sessions[0].protected=sessions[3].protected=true
+const lock=s=>s.protected?`<span class="lock flex" title="Protected" aria-label="Protected">${icon('lock')}</span>`:''
+const statusOf=s=>offline.has(s.h)?'<small>Offline</small>':state(s)
+function toast(msg){
+ clearTimeout(timer);$('toast').textContent=msg
+ timer=setTimeout(()=>$('toast').textContent='',3000)
+}
+function home(){active=second=null;document.body.classList.remove('expanded');render()}
+function attach(id,split=false){
+ if(!tabs.includes(id))tabs.push(id)
+ if(split)second=id
+ else {active=id;second=null}
+ render()
+ $('cmd'+id)?.focus()
+}
+function detach(id){
+ tabs=tabs.filter(t=>t!==id)
+ if(second===id)second=null
+ if(active===id){active=second??tabs.at(-1)??null;second=null}
+ if(active===null)home()
+ else render()
+ toast(sessions[id].name+' detached · Session preserved')
+}
+function offlinePanel(s){
+ return `<div class="empty"><p>${hosts[s.h]} disconnected · Session status unknown</p><button class="outline" style="margin:auto" onclick="offline.delete(${s.h});render()">Reconnect host</button></div>`
+}
+function workspace(){
+ document.body.classList.toggle('inTerm',active!==null)
+ $('tabs').innerHTML=`<div class="tab ${active===null?'current':''}"><button onclick="home()">${icon('grid')}Dashboard</button></div>`+tabs.map(id=>{
+ const s=sessions[id]
+ return `<div class="tab ${id===active||id===second?'current':''}"><button onclick="attach(${id})" title="${hosts[s.h]} / ${s.name}"><span class="dot ${offline.has(s.h)?'Idle':s.state}"></span>${s.name}${lock(s)}</button>${btn('close','Detach '+s.name,`detach(${id})`)}</div>`
+ }).join('')+btn('plus','Open terminal','chooser(false)')
+ $('tabs').querySelector('.current')?.scrollIntoView?.({block:'nearest',inline:'nearest'})
+ $('desk').innerHTML=''
+ if(active===null)return
+ $('desk').innerHTML=`<div class="toolbar flex"><button class="drawer" aria-label="Navigation" onclick="document.body.classList.add('show')">☰</button><button onclick="chooser(true)">${icon('split')}Split</button>${second!==null?'<button onclick="attach(active)">Single pane</button>':''}<span class="fill"></span><small class="optional">Closing a tab only detaches</small>${btn('mini','Mini view','compact()')}${btn('expand','Toggle sidebar',"document.body.classList.toggle('expanded')")}</div><div class="panes">${pane(active)}${second!==null?pane(second):''}</div>`
+ for(const id of [active,second])if($("cmd"+id))$("cmd"+id).value=sessions[id].draft||""
+ for(const el of document.querySelectorAll('.screen'))el.scrollTop=el.scrollHeight
+}
+function pane(id){
+ const s=sessions[id]
+ return `<section class="pane"><div class="paneHead flex">${icon(s.h?'server':'pc')}<strong class="clip">${hosts[s.h]} / ${s.name}</strong>${lock(s)}<span class="fill"></span>${statusOf(s)}${btn('more','Session actions',`actions(${id})`)}${btn('close','Detach pane',`detach(${id})`)}</div>${offline.has(s.h)?offlinePanel(s):`<div class="screen" style="font-size:${size}px"><pre>${s.log}</pre><form class="prompt flex" onsubmit="runDemo(event,${id})"><b>❯</b><input id="cmd${id}" aria-label="Demo command for ${s.name}" autocomplete="off" placeholder="Demo shell · type help" oninput="sessions[${id}].draft=this.value"></form></div>`}</section>`
+}
+function runDemo(e,id){
+ e.preventDefault()
+ const s=sessions[id],cmd=$('cmd'+id).value.trim()
+ if(!cmd)return
+ const replies=new Map([['help','Demo commands · pwd, whoami, ls, clear, exit'],['pwd','/work/'+s.name],['whoami','developer'],['ls','src    tests    README.md']])
+ s.draft=''
+ if(cmd==='exit'){detach(id);return}
+ const escape=document.createElement('span')
+ escape.textContent=cmd
+ s.log=cmd==='clear'?'':s.log+'\n<b>❯</b> '+escape.innerHTML+'\n'+(replies.get(cmd)??'Simulation only · Type help for commands.')
+ render();$('cmd'+id).focus()
+}
+function options(title,html){
+ const m=$('modal')
+ m.innerHTML=`<h2>${title}</h2>${html}<hr><button class="outline" onclick="this.closest('dialog').close()">Cancel</button>`
+ m.showModal()
+}
+const option=(k,name,fn,disabled=false,danger=false)=>`<button class="option ${danger?'danger':''}" ${disabled?'disabled':''} onclick="this.closest('dialog').close();${fn}">${icon(k)}${name}</button>`
+function chooser(split,base=active){
+ options(split?'Split with…':'Open terminal',alive().filter(s=>!split||s.id!==base).map(s=>option(s.h?'server':'pc',`<span class="clip">${hosts[s.h]} / ${s.name}</span>${lock(s)}`,`${split?'attach('+base+');':''}attach(${s.id},${split})`)).join('')+option('plus','New session','createItem(false)'))
+}
+function terminal(external,id=selected){
+ if(!external)return attach(id)
+ const s=sessions[id]
+ dialog('External terminal',`<p>${hosts[s.h]} · ${s.name}</p><code>tmux attach -t ${s.name}</code><p>Simulated handoff. No terminal is launched.</p>`,'Close')
+}
+function actions(id){
+ const s=sessions[id],off=offline.has(s.h)
+ options(s.name,`<small>${hosts[s.h]} · ${s.h?'SSH':'Local'} · ${s.protected?'Protected':'Unprotected'}</small><hr>`+
+ option('term','Open terminal',`attach(${id})`)+option('out','Open externally',`terminal(true,${id})`,off)+option('split','Split terminal',`chooser(true,${id})`,off)+
+ '<hr>'+option('star',s.pin?'Unpin session':'Pin session',`pin(${id})`)+
+ option('lock',s.protected?'Remove protection':'Protect session',`sessions[${id}].protected=${!s.protected};render()`)+
+ option('bell',s.muted?'Unmute notifications':'Mute notifications',`sessions[${id}].muted=${!s.muted};render()`)+
+ '<hr>'+option('close','Detach tab',`detach(${id})`,!tabs.includes(id))+
+ option('server',off?'Reconnect host':'Disconnect host',`connection(${s.h})`)+
+ option('power',s.protected?'Kill session · Protected':'Kill session',`killDemo(${id})`,off||s.protected,true))
+}
+function connection(h){
+ if(offline.has(h)){offline.delete(h);render();return}
+ offline.add(h)
+ tabs=tabs.filter(id=>sessions[id].h!==h)
+ if(!tabs.includes(second))second=null
+ if(!tabs.includes(active)){active=second;second=null}
+ if(active===null)home()
+ else render()
+ toast(hosts[h]+' disconnected · Sessions preserved')
+}
+function killDemo(id){
+ const s=sessions[id]
+ if(s.protected||offline.has(s.h))return
+ dialog('Kill session?',`<p>End <strong>${s.name}</strong> on <strong>${hosts[s.h]}</strong>? Running jobs may stop. This removes the demo session until you reload.</p>`,'Kill session',()=>{
+ if(s.protected||offline.has(s.h))return
+ s.dead=true;detach(id);toast(s.name+' removed from demo')
+ })
+ $('modal').querySelector('.primary').style.background='#ff9094'
+ $('modal').querySelector('button').focus()
+}
+function settings(){
+ document.body.classList.remove('show')
+ const check=(key,text)=>`<label class="option"><input type="checkbox" id="${key}" ${prefs[key]?'checked':''}>${text}</label>`
+ dialog('Session behaviour',`<p>Closing tabs and quitting always preserve demo sessions. Killing a session requires confirmation.</p>${check('restore','Restore open tabs on startup')}${check('reconnect','Reconnect saved SSH hosts on startup')}${check('protect','Protect new sessions automatically')}<hr>Terminal text size<select aria-label="Terminal text size" id="size">${[12,13,14,16,18].map(n=>`<option value="${n}" ${n===size?'selected':''}>${n} px</option>`).join('')}</select><small>Applies to simulated restarts. Reload resets the demo.</small>`,'Apply',()=>{
+ size=+$('size').value
+ for(const key of Object.keys(prefs))prefs[key]=$(key).checked
+ render()
+ })
+}
+function quitDemo(){
+ document.body.className=''
+ $('app').hidden=true;$('closed').hidden=false
+ $('survival').textContent=`${alive().length} demo sessions preserved. All terminal clients detached.`
+ if(!prefs.restore){tabs=[];active=second=null}
+ offline.clear()
+ if(!prefs.reconnect)hosts.forEach((_,h)=>{if(h)offline.add(h)})
+ for(const s of sessions)s.draft=''
+ $('desk').innerHTML=''
+}
+function reopen(){
+ $('app').hidden=false;$('closed').hidden=true;render()
+}
+function createItem(host){
+ document.body.classList.remove('show')
+ dialog(host?'Add host':'New session',`${host?'SSH alias':'Session name'}<input id="newName" aria-label="Name" placeholder="${host?'dev-02':'project-name'}" maxlength="26" autofocus required pattern="[a-zA-Z0-9_][a-zA-Z0-9_\\-]*">${host?'':`Host<select aria-label="Host" id="hostChoice">${hosts.map((h,i)=>`<option value="${i}" ${i===scope?'selected':''}>${h}</option>`).join('')}</select>`}<small id="hint">Demo only. Use letters, digits, underscores or hyphens.</small>`,host?'Add host':'Create session',()=>{
+ const name=$('newName').value,h=host?hosts.length:+$('hostChoice').value
+ if(!/^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(name)||(host?hosts.includes(name):alive().some(s=>s.h===h&&s.name===name))){$('hint').textContent='Choose a unique, valid name.';return false}
+ if(!host&&offline.has(h)){ $("hint").textContent="Reconnect this host before creating a session.";return false }
+ if(host)hosts.push(name)
+ else {selected=sessions.length;paused=false;sessions.push({id:selected,protected:prefs.protect,name,h,cmd:'zsh',age:'now',tile:'term',color:'#83baff',state:'Idle',pin:false,log:'<b>❯</b> ▊'})}
+ choose(h)
+ $('table').querySelector('.active')?.scrollIntoView?.({block:'nearest'})
+ })
+}
+async function copyLog(){
+ try{await navigator.clipboard.writeText($('output').textContent);$('summary').textContent='Output copied';setTimeout(render,1600)}
+ catch{const r=document.createRange();r.selectNodeContents($('output'));getSelection().removeAllRanges();getSelection().addRange(r);$('summary').textContent='Selected · Press Ctrl+C or Cmd+C'}
+}
+$('quiet').onclick=()=>{quiet=!quiet;render()}
+$('query').oninput=render
+document.addEventListener('keydown',e=>{
+ if($('modal').open||$('app').hidden||e.target.closest('.prompt'))return
+ if(e.key==='Escape')document.body.classList.remove('mini','show')
+ if(e.key==='/'&&e.target!==$('query')&&!document.body.classList.contains('mini')){e.preventDefault();home();$('query').focus()}
+})
+document.querySelector('main').addEventListener('click',e=>{
+ if(document.body.classList.contains('show')){e.stopPropagation();document.body.classList.remove('show')}
+},true)
+render()
+</script>
+</html>

@@ -11,6 +11,8 @@ pub struct Config {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Host {
     pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<std::num::NonZeroU16>,
     pub socket: Option<String>,
     pub tmux_path: Option<String>,
 }
@@ -179,19 +181,64 @@ pub fn valid_tmux_path(path: &str) -> bool {
 }
 
 impl Host {
+    pub fn validate(&mut self) -> Result<(), String> {
+        if self.local() {
+            if self.port.is_some() {
+                return Err("Local hosts cannot have an SSH port.".into());
+            }
+        } else {
+            self.alias = parse_destination(&self.alias, "")?;
+        }
+        if self
+            .tmux_path
+            .as_deref()
+            .is_some_and(|p| !valid_tmux_path(p))
+        {
+            return Err(
+                "Enter an absolute path ending in /tmux, without spaces or shell syntax.".into(),
+            );
+        }
+        if self.socket.as_deref().is_some_and(|s| !valid(s)) {
+            return Err("Use a tmux socket name such as work or leave it blank.".into());
+        }
+        Ok(())
+    }
+
+    // A different executable can still address the same tmux server.
+    // Keep full profile equality for tab restoration and connection consent.
+    pub(crate) fn same_destination(&self, other: &Self) -> bool {
+        self.alias == other.alias
+            && self.port == other.port
+            && self.socket.as_deref().unwrap_or("default")
+                == other.socket.as_deref().unwrap_or("default")
+    }
+
     pub fn local(&self) -> bool {
         self.alias == ":local"
     }
 
+    pub fn endpoint(&self) -> String {
+        match self.port {
+            Some(port) => format!("{}:{port}", self.alias),
+            None => self.alias.clone(),
+        }
+    }
+
+    pub fn ssh_port_args(&self) -> impl Iterator<Item = String> {
+        self.port
+            .into_iter()
+            .flat_map(|port| ["-p".into(), port.to_string()])
+    }
+
     pub fn label(&self) -> String {
         let name = if self.local() {
-            "This computer"
+            "This computer".to_string()
         } else {
-            &self.alias
+            self.endpoint()
         };
         match &self.socket {
             Some(socket) => format!("{name} / {socket}"),
-            None => name.to_string(),
+            None => name,
         }
     }
 
@@ -200,6 +247,18 @@ impl Host {
     fn guard(&self, p: &Pane) -> String {
         format!("test \"$({} display-message -p -t '${}:' '#{{pid}}:#{{start_time}}:#{{session_id}}')\" = '{}:{}:${}'",
             self.base(), p.session, p.server, p.started, p.session)
+    }
+
+    pub(crate) async fn create_session(&self, name: Option<&str>) -> Result<String, String> {
+        let mut op = String::from("new-session -d -P -F '#{pid}:#{start_time}:#{session_id}'");
+        if let Some(name) = name {
+            if !valid(name) || name.contains('.') {
+                return Err("Invalid session name".into());
+            }
+            op.push_str(" -s ");
+            op.push_str(name);
+        }
+        self.run(&op).await
     }
 
     pub async fn window(&self, p: &Pane) -> Result<String, String> {
@@ -213,6 +272,24 @@ impl Host {
             ),
         )
         .await
+    }
+
+    pub async fn kill_session(&self, p: &Pane) -> Result<String, String> {
+        // if-shell -F evaluates the guard and queues its branch on the same
+        // server. Quote the numeric ID for both the shell and tmux's parser.
+        let script = format!(
+            r#"{} if-shell -F -t '${id}:' '#{{==:#{{pid}}:#{{start_time}}:#{{session_id}},{pid}:{started}:${id}}}' "kill-session -t '\${id}' ; display-message -p muxroost-killed" 'display-message -p muxroost-stale'"#,
+            self.base(),
+            id = p.session,
+            pid = p.server,
+            started = p.started,
+        );
+        let result = self.execute_raw("ssh", &script).await?;
+        match result.trim() {
+            "muxroost-killed" => Ok(result),
+            "muxroost-stale" => Err("Session identity changed".into()),
+            _ => Err("Missing tmux acknowledgement".into()),
+        }
     }
 
     pub async fn preview(&self, p: &Pane) -> Result<String, String> {
@@ -281,7 +358,7 @@ impl Host {
                 cmd
             } else {
                 let mut cmd = Command::new(executable);
-                cmd.args([
+                cmd.args(self.ssh_port_args()).args([
                     "-T",
                     "-oRemoteCommand=none",
                     "-oBatchMode=yes",
@@ -349,6 +426,7 @@ mod tests {
     fn resolve_tmux_without_interactive_profiles() {
         let mut h = Host {
             alias: "fixture".into(),
+            port: None,
             socket: None,
             tmux_path: None,
         };
@@ -411,6 +489,7 @@ mod tests {
         assert!(!destination("dev@host;id"));
         let h = Host {
             alias: "dev-host".into(),
+            port: None,
             socket: Some("work".into()),
             tmux_path: None,
         };
@@ -427,17 +506,24 @@ mod tests {
 async fn background_probe() {
     let host = Host {
         alias: "fixture".into(),
+        port: None,
         socket: None,
         tmux_path: None,
     };
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock-ssh.sh");
     let mut test = Host {
         alias: "fixture".into(),
+        port: None,
         socket: None,
         tmux_path: None,
     };
     let rows = host.execute(fixture, LIST).await.unwrap();
     assert_eq!(parse(rows.trim()).unwrap().pane, 3);
+    test.alias = "dev@fixture".into();
+    test.port = std::num::NonZeroU16::new(2222);
+    let rows = test.execute(fixture, LIST).await.unwrap();
+    assert_eq!(parse(rows.trim()).unwrap().pane, 4);
+    test.port = None;
     test.alias = "offline".into();
     let err = test.execute(fixture, LIST).await.unwrap_err();
     assert!(err.starts_with("Unknown SSH host\n") && err.contains("Could not resolve hostname"));
@@ -447,15 +533,20 @@ async fn background_probe() {
 #[tokio::test]
 async fn disposable_local_server() {
     // The CI runner gives this process a fresh socket root.
-    if std::env::var_os("MUXROOST_DISPOSABLE").is_none() || std::env::var_os("TMUX_TMPDIR").is_none() {
+    if std::env::var_os("MUXROOST_DISPOSABLE").is_none()
+        || std::env::var_os("TMUX_TMPDIR").is_none()
+    {
         return;
     }
     let host = Host {
         alias: ":local".into(),
+        port: None,
         socket: Some(format!("fixture-{}", std::process::id())),
         tmux_path: None,
     };
-    host.run("new-session -d -s 'service one' 'echo sample; sleep 90'").await.unwrap();
+    host.run("new-session -d -s 'service one' 'echo sample; sleep 90'")
+        .await
+        .unwrap();
     let mut pane = host.list().await.unwrap().remove(0);
     assert_eq!(pane.title, "service one");
     assert!(!pane.attached);
@@ -467,12 +558,21 @@ async fn disposable_local_server() {
     assert_eq!(rows.len(), 30);
     assert!(host.preview(&pane).await.unwrap().contains("sample"));
     host.run("new-session -d -s other").await.unwrap();
-    host.run("link-window -s 'service one:0' -t other:1").await.unwrap();
+    host.run("link-window -s 'service one:0' -t other:1")
+        .await
+        .unwrap();
     let linked = host.list().await.unwrap();
-    assert_eq!(linked.iter().filter(|p|p.pane==pane.pane).count(), 2);
-    pane.started+=1;
+    assert_eq!(linked.iter().filter(|p| p.pane == pane.pane).count(), 2);
+    pane.started += 1;
     assert!(host.window(&pane).await.is_err());
     assert!(host.preview(&pane).await.is_err());
     assert_eq!(host.list().await.unwrap().len(), 32);
+    assert!(host.kill_session(&pane).await.is_err());
+    assert_eq!(host.list().await.unwrap().len(), 32);
+    pane.started -= 1;
+    host.kill_session(&pane).await.unwrap();
+    let remaining = host.list().await.unwrap();
+    assert!(!remaining.is_empty());
+    assert!(remaining.iter().all(|p| p.title == "other"));
     host.run("kill-server").await.unwrap();
 }

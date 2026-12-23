@@ -1,5 +1,13 @@
 name: Desktop
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -21,6 +29,18 @@ jobs:
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git fetch --no-tags origin "$GITHUB_REF"
           git checkout --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Validate release version
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sh scripts/version.sh)
+          if [[ "$RELEASE_TAG" != "v$version" || "$version" == *+* ]]; then
+            echo "::error::Release tag must match Cargo.toml (v$version). Omit build metadata."
+            exit 1
+          fi
       - name: Linux dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool
@@ -33,7 +53,7 @@ jobs:
       - run: node --check integrations/v1/muxroost.mjs
       - run: sh tests/tmux.sh
       - run: cargo build --release --locked
-      - name: Package preview
+      - name: Package desktop app
         run: sh scripts/package.sh
       - name: Check packaged Linux glibc requirements and open the desktop window
         if: runner.os == 'Linux'
@@ -63,3 +83,4 @@ jobs:
         with:
           name: muxroost-${{ matrix.os }}
           path: dist/*tar.gz*
+          if-no-files-found: error
