@@ -1,0 +1,52 @@
+name: Publish MuxRoost 0.3.0-preview.1
+on:
+  push:
+    branches: ['publish/0.3.0-preview.1']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event.created && !github.event.deleted && github.repository == 'nathapp-io/muxroost'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: nathapp-io/muxroost
+      TARGET: '4ae02b9810c4b295587689ce20e4e2eb606a560d6a8cbb03c9f5cd0f554c0eaa'
+      BUILD: '51340928124'
+      TAG: v0.3.0-preview.1
+    steps:
+      - name: Verify the reviewed Desktop run and download both packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD" | jq -e --arg target "$TARGET" '
+            .head_sha == $target and .head_branch == "main" and .event == "push"
+            and .path == ".github/workflows/ci.yml" and .conclusion == "success"'
+          gh run download "$BUILD" -n muxroost-ubuntu-24.04 -D dist
+          gh run download "$BUILD" -n muxroost-macos-latest -D dist
+      - name: Verify checksums and publish the preview at the tested commit
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mac=(muxroost-Darwin-*.tar.gz)
+          [[ ${#mac[@]} == 1 ]]
+          files=()
+          for archive in muxroost-Linux-x86_64.tar.gz "${mac[0]}"; do
+            sha256sum "$archive" | cmp - "$archive.sha256"
+            files+=("$archive" "$archive.sha256")
+          done
+          gh api "repos/$GH_REPO/contents/CHANGELOG.md?ref=$TARGET" --jq .content | base64 --decode > notes.md
+          grep -Fxq "## ${TAG#v}" notes.md
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$TARGET"
+          gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$TARGET" --silent
+          gh release create "$TAG" --verify-tag --prerelease --latest=false \
+            --title "MuxRoost ${TAG#v}" --notes-file notes.md "${files[@]}"
+          gh release view "$TAG" --json url,isPrerelease,isDraft,assets \
+            --jq '{url,isPrerelease,isDraft,assets:[.assets[].name]}'
