@@ -1,5 +1,27 @@
 # MuxRoost changelog
 
+## 0.4.0-preview.1 (unreleased)
+
+- Open the matching full or Mini terminal from a desktop notification on supported desktops.
+- Show the elapsed time for the current session status in Mini.
+
+- Recognize Claude Code’s background wait message and exclude the main thread from the agent switcher count.
+- Show visible Codex, Claude Code and nax background counts and defer turn-ended alerts while work remains visible.
+- Scroll full and compact terminals with the wheel or trackpad. Page keys and arrows go directly to the terminal application.
+- Monitor sessions and open a compact terminal from the Linux tray or macOS menu bar.
+- Customize Mini, Pin and Back shortcut letters. Opt in to global Mini and Pin shortcuts.
+- Navigate the dashboard with Up and Down and open the highlighted terminal with Enter.
+- Handle Ctrl+Tab and Ctrl+Shift+Tab before widget navigation, including from the dashboard.
+- Show the agent and session name on desktop notifications.
+- On Linux, paint the dashboard before restoring a large or maximized window to prevent a blank startup.
+- Reopen at dashboard size after closing Mini. Remember the Mini position across Expand and Mini when the desktop supports positioning.
+- Use compact tab close controls, Ctrl+Tab and Ctrl+Shift+Tab to cycle terminal tabs, Ctrl+Shift+W to detach the focused tab and Ctrl+Shift+N to start a new tmux session (Cmd+Shift+N on macOS).
+- Mini shows agent icons and status badges, with unmuted waiting and error sessions first.
+- Detect Codex, Claude Code and nax activity and input requests in tmux without installing hooks.
+- View agent hook sources and copy example configurations from Settings.
+- Choose notification types and cooldowns. Errors take priority over waiting and turn-ended messages.
+- Connect or disconnect a saved group without restarting healthy connections.
+
 ## 0.3.0-preview.1
 
 This preview adds a compact terminal for responding to a running session without leaving Mini.

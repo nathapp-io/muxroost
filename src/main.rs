@@ -1,6 +1,7 @@
 mod alerts;
 mod connect;
 mod dashboard;
+mod desktop;
 mod lifecycle;
 mod mini;
 mod preferences;
@@ -32,6 +33,7 @@ struct Server {
     creation: Option<ProtectedCreation>,
     host: Host,
     slot: usize,
+    timers: HashMap<sessions::Key, (String, Instant)>,
     history: HashMap<sessions::Key, VecDeque<bool>>,
     panes: Vec<Pane>,
     status: String,
@@ -56,6 +58,7 @@ impl Server {
             host,
             slot: 0,
             creation: None,
+            timers: HashMap::new(),
             history: HashMap::new(),
             panes: vec![],
             status: "Connecting".into(),
@@ -97,7 +100,7 @@ impl Server {
         self.epoch = epoch;
         self.generation = generation;
     }
-    fn receive(&mut self, rows: Vec<Pane>, quiet: bool) {
+    fn receive(&mut self, rows: Vec<Pane>, quiet: bool) -> Option<alerts::Alert> {
         sessions::update_history(self.slot, &self.panes, &rows, &mut self.history);
         let old: HashMap<_, _> = self.panes.iter().map(|p| (p.window, p.activity)).collect();
         if let (Some(a), Some(b)) = (self.panes.first(), rows.first()) {
@@ -119,13 +122,24 @@ impl Server {
             .retain(|session| rows.iter().any(|p| p.session == *session));
         self.favorites
             .retain(|session| rows.iter().any(|p| p.session == *session));
-        if self.alerts.update(&rows, &self.muted, quiet) {
-            alerts::notify();
-        }
+        let notice = self.alerts.update(&rows, &self.muted, quiet);
         self.panes = rows;
         self.status = "Online".into();
-        self.last_seen = Some(Instant::now());
+        let now = Instant::now();
+        self.last_seen = Some(now);
         self.failures = 0;
+        self.timers = sessions::rows(self.slot, self, "")
+            .into_iter()
+            .map(|row| {
+                let since = self
+                    .timers
+                    .get(&row.key)
+                    .filter(|(state, _)| *state == row.state)
+                    .map_or(now, |(_, since)| *since);
+                (row.key, (row.state, since))
+            })
+            .collect();
+        notice
     }
 }
 
@@ -178,6 +192,7 @@ struct Form {
 }
 
 struct App {
+    bridge: Option<desktop::Bridge>,
     runtime: tokio::runtime::Runtime,
     tx: mpsc::Sender<Reply>,
     rx: mpsc::Receiver<Reply>,
@@ -185,6 +200,7 @@ struct App {
     capture_rx: mpsc::Receiver<Capture>,
     watch: Option<Watch>,
     preview_key: Option<sessions::Key>,
+    navigation: dashboard::Navigation,
     serial: u64,
     servers: Vec<Server>,
     prefs: Preferences,
@@ -197,6 +213,8 @@ struct App {
     settings: bool,
     text: String,
     mini: Option<mini::Desktop>,
+    mini_position: Option<(egui::Pos2, egui::Vec2)>,
+    first_frame: bool,
     tabs: HashMap<sessions::Key, Tab>,
     workspace: workspace::Workspace,
     terminal_layout: Option<dashboard::TerminalLayout>,
@@ -233,6 +251,7 @@ impl App {
         }
         let mut app = Self::empty(prefs, connect::aliases(), text);
         app.startup(config.hosts);
+        app.bridge = Some(desktop::Bridge::new(&app.runtime, cc.egui_ctx.clone()));
         app
     }
 
@@ -240,6 +259,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let (capture_tx, capture_rx) = mpsc::channel();
         Self {
+            bridge: None,
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -251,6 +271,7 @@ impl App {
             capture_rx,
             watch: None,
             preview_key: None,
+            navigation: Default::default(),
             serial: 0,
             servers: vec![],
             prefs,
@@ -263,6 +284,8 @@ impl App {
             settings: false,
             text,
             mini: None,
+            mini_position: None,
+            first_frame: true,
             tabs: HashMap::new(),
             workspace: workspace::Workspace::default(),
             terminal_layout: None,
@@ -359,6 +382,7 @@ impl App {
         // prefs.tabs holds the original ordered placeholders, including those
         // now activated. Only append new tabs. Pending locks survive offline saves.
         let mut prefs = self.prefs.clone();
+        prefs.expanded_on_launch = self.mini.as_ref().map(mini::Desktop::expanded);
         let w = &self.workspace;
         if prefs.restore_tabs {
             for &key in &w.order {
@@ -712,7 +736,18 @@ impl App {
                             pending.before = live;
                         }
                     }
-                    s.receive(rows, self.prefs.quiet);
+                    s.alerts.policy = self.prefs.notifications;
+                    if let Some(alert) = s.receive(rows, self.prefs.quiet) {
+                        if let Some(bridge) = &self.bridge {
+                            let action = alert.action(s.slot, s.epoch);
+                            self.runtime.spawn(alerts::notify(
+                                alert,
+                                action,
+                                bridge.actions.clone(),
+                                ctx.clone(),
+                            ));
+                        }
+                    }
                 }
                 Err(e) => {
                     let (reason, details) = e.split_once('\n').unwrap_or((e.as_str(), ""));
@@ -735,6 +770,7 @@ impl App {
                     s.alerts = Default::default();
                     s.changes.clear();
                     s.history.clear();
+                    s.timers.clear();
                     s.muted.clear();
                     s.favorites.clear();
                 }
@@ -782,6 +818,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.navigation_input(ctx, input);
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         if self.mini.is_some() && self.prefs.pinned {
             [0.; 4]
@@ -792,25 +832,86 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "prefs-v1", &self.snapshot());
     }
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(500));
+        // eframe shows the native window after painting its first frame.
+        // Frame timing is absent until then, even on additional layout passes.
+        self.restore_after_paint(ctx, frame.info().cpu_usage.is_some());
         self.sync(ctx);
+        self.desktop_update(ctx);
         self.render(ctx);
     }
 }
+// The builder hook runs after eframe has applied persisted window geometry.
+// Avoid creating an oversized or already maximized transparent GL surface on
+// Linux. Apply the saved geometry once the window has been mapped instead.
+fn startup_viewport(
+    mut viewport: egui::ViewportBuilder,
+    pending: &std::cell::Cell<Option<([f32; 2], bool)>>,
+) -> egui::ViewportBuilder {
+    if viewport.fullscreen == Some(true) {
+        return viewport;
+    }
+    let default = egui::vec2(980., 700.);
+    let size = viewport.inner_size.unwrap_or(default);
+    let maximized = viewport.maximized == Some(true);
+    let initial = size.min(default);
+    if maximized || size != initial {
+        // The size recorded for a maximized window is its monitor-sized client
+        // area. Keep a usable normal size for the next unmaximize.
+        let normal = if maximized { initial } else { size };
+        pending.set(Some(([normal.x, normal.y], maximized)));
+        viewport = viewport.with_inner_size(initial).with_maximized(false);
+    }
+    viewport
+}
+
+impl App {
+    fn restore_after_paint(&mut self, ctx: &egui::Context, painted: bool) {
+        if !self.first_frame {
+            return;
+        }
+        if !painted {
+            ctx.request_repaint();
+            return;
+        }
+        self.first_frame = false;
+        if self.mini.is_none() {
+            self.restore_dashboard(ctx);
+            ctx.request_repaint();
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--desktop-bridge")
+    {
+        desktop::run_bridge();
+        return Ok(());
+    }
+    let pending = std::rc::Rc::new(std::cell::Cell::new(None));
+    let window_geometry = pending.clone();
     eframe::run_native(
         "MuxRoost",
         eframe::NativeOptions {
+            window_builder: cfg!(target_os = "linux").then(|| {
+                Box::new(move |viewport| startup_viewport(viewport, &window_geometry))
+                    as eframe::WindowBuilderHook
+            }),
             viewport: egui::ViewportBuilder::default()
                 .with_transparent(true)
                 .with_inner_size([980., 700.])
                 .with_active(false),
             ..Default::default()
         },
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(cc)))
+            let mut app = App::new(cc);
+            // Closing in Mini preserves the previous dashboard geometry separately.
+            app.prefs.expanded_on_launch = app.prefs.expanded_on_launch.or(pending.take());
+            Ok(Box::new(app))
         }),
     )
 }
@@ -818,6 +919,56 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximize_only_after_the_first_painted_frame() {
+        let pending = std::cell::Cell::new(None);
+        let viewport = startup_viewport(
+            egui::ViewportBuilder::default()
+                .with_inner_size([2126., 1164.])
+                .with_maximized(true)
+                .with_transparent(true),
+            &pending,
+        );
+        assert_eq!(viewport.maximized, Some(false));
+        assert_eq!(viewport.transparent, Some(true));
+        assert_eq!(viewport.inner_size, Some(egui::vec2(980., 700.)));
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.prefs.expanded_on_launch = pending.take();
+        let ctx = egui::Context::default();
+        for (painted, expected) in [(false, false), (false, false), (true, true), (true, false)] {
+            let output = ctx.run(Default::default(), |ctx| {
+                app.restore_after_paint(ctx, painted)
+            });
+            assert_eq!(
+                output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, Win::Maximized(true))),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn normal_and_fullscreen_launch_geometry() {
+        let pending = std::cell::Cell::new(None);
+        for (size, fullscreen) in [([820., 600.], false), ([1800., 1000.], true)] {
+            let v = startup_viewport(
+                egui::ViewportBuilder::default()
+                    .with_inner_size(size)
+                    .with_fullscreen(fullscreen),
+                &pending,
+            );
+            assert_eq!(v.inner_size, Some(size.into()));
+            assert_eq!(pending.take(), None);
+        }
+        let _ = startup_viewport(
+            egui::ViewportBuilder::default().with_inner_size([1280., 800.]),
+            &pending,
+        );
+        assert_eq!(pending.take(), Some(([1280., 800.], false)));
+    }
 
     #[test]
     fn failed_first_creation_requires_explicit_empty_socket_recovery() {
@@ -876,6 +1027,7 @@ mod tests {
             activity: 0,
             title: "work".into(),
             command: "sh".into(),
+            work: Default::default(),
             event: String::new(),
         };
         let old = sessions::Key::of(0, &pane);
@@ -988,6 +1140,7 @@ mod tests {
                         activity: 0,
                         title: "work".into(),
                         command: "sh".into(),
+                        work: Default::default(),
                         event: String::new(),
                     }]),
                     message: None,
@@ -1041,6 +1194,7 @@ mod tests {
             activity: 0,
             title: "work".into(),
             command: "sh".into(),
+            work: Default::default(),
             event: String::new(),
         };
         let key = sessions::Key::of(0, &pane);

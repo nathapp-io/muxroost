@@ -15,7 +15,7 @@ class StatusTest(unittest.TestCase):
     def test_hooks(self):
         for source in ["codex","claude"]:
             hooks = json.loads((root / (source+".json")).read_text())["hooks"]
-            for event, expected in [("Stop","idle"),("PermissionRequest","waiting"),("UserPromptSubmit","working")]:
+            for event, expected in [("SessionStart","idle"),("Stop","idle"),("PostToolUse","working"),("PermissionRequest","waiting"),("UserPromptSubmit","working")]:
                 command = hooks[event][0]["hooks"][0]["command"]
                 self.assertIn(f" {source} {expected} ", command)
                 with patch.dict(os.environ,TMUX="test",TMUX_PANE="%4"), patch("sys.argv",["status",source,expected]), patch("subprocess.run") as run:
