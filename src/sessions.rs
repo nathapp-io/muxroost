@@ -1,0 +1,290 @@
+use crate::{remote::Pane, Server};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Key {
+    pub host: usize,
+    pub pid: u64,
+    pub started: u64,
+    pub session: u64,
+}
+
+impl Key {
+    pub(crate) fn of(host: usize, p: &Pane) -> Self {
+        Self {
+            host,
+            pid: p.server,
+            started: p.started,
+            session: p.session,
+        }
+    }
+}
+
+pub(crate) struct Row {
+    pub key: Key,
+    pub panes: Vec<Pane>,
+    pub pinned: bool,
+    pub needs: bool,
+    pub state: String,
+}
+
+pub(crate) fn priority(state: &str) -> u8 {
+    match state {
+        "error" => 5,
+        "waiting" => 4,
+        "working" => 3,
+        "done" => 2,
+        "idle" => 1,
+        _ => 0,
+    }
+}
+
+pub(crate) fn activity(server: &Server, key: Key) -> &'static str {
+    match server.history.get(&key) {
+        Some(samples) if samples.iter().rev().take(2).any(|changed| *changed) => "active",
+        Some(samples) if !samples.is_empty() => "quiet",
+        _ => "watching",
+    }
+}
+
+pub(crate) fn rows(host: usize, server: &Server, query: &str) -> Vec<Row> {
+    let mut groups = HashMap::<Key, Row>::new();
+    for pane in &server.panes {
+        let key = Key::of(host, pane);
+        let row = groups.entry(key).or_insert_with(|| Row {
+            key,
+            panes: Vec::new(),
+            pinned: server.favorites.contains(&key.session),
+            needs: false,
+            state: activity(server, key).into(),
+        });
+        if priority(pane.state()) > priority(&row.state) {
+            row.state = pane.state().into();
+        }
+        row.panes.push(pane.clone());
+    }
+    let query = query.to_lowercase();
+    let label = server.host.label().to_lowercase();
+    let mut rows: Vec<_> = groups
+        .into_values()
+        .filter_map(|mut row| {
+            row.needs = matches!(row.state.as_str(), "error" | "waiting")
+                && !server.muted.contains(&row.key.session);
+            let matched = label.contains(&query)
+                || row.state.contains(&query)
+                || row.panes.iter().any(|pane| {
+                    let state = if pane.state().is_empty() {
+                        &row.state
+                    } else {
+                        pane.state()
+                    };
+                    [
+                        pane.title.as_str(),
+                        pane.command.as_str(),
+                        pane.agent(),
+                        state,
+                    ]
+                    .iter()
+                    .any(|value| value.to_lowercase().contains(&query))
+                        || format!("%{}", pane.pane).contains(&query)
+                });
+            matched.then_some(row)
+        })
+        .collect();
+    rows.sort_by_key(|row| {
+        (
+            !row.pinned,
+            row.key.host,
+            row.key.session,
+            row.key.pid,
+            row.key.started,
+        )
+    });
+    rows
+}
+
+pub(crate) fn unique_panes(rows: &[Row]) -> usize {
+    rows.iter()
+        .flat_map(|row| {
+            row.panes
+                .iter()
+                .map(move |pane| (row.key.host, pane.server, pane.started, pane.pane))
+        })
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+pub(crate) fn update_history(
+    host: usize,
+    old: &[Pane],
+    current: &[Pane],
+    history: &mut HashMap<Key, VecDeque<bool>>,
+) {
+    let previous: HashMap<_, _> = old
+        .iter()
+        .map(|pane| ((Key::of(host, pane), pane.window), pane.activity))
+        .collect();
+    let previous_keys: HashSet<_> = old.iter().map(|pane| Key::of(host, pane)).collect();
+    let mut changes = HashMap::<Key, bool>::new();
+    for pane in current {
+        let key = Key::of(host, pane);
+        let changed = previous
+            .get(&(key, pane.window))
+            .is_some_and(|activity| *activity != pane.activity);
+        *changes.entry(key).or_default() |= changed;
+    }
+    history.retain(|key, _| changes.contains_key(key));
+    for (key, changed) in changes {
+        let samples = history.entry(key).or_default();
+        if previous_keys.contains(&key) {
+            if samples.len() == 32 {
+                samples.pop_front();
+            }
+            samples.push_back(changed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::Host;
+
+    fn server(socket: &str) -> Server {
+        Server::new(Host {
+            alias: ":local".into(),
+            port: None,
+            socket: Some(socket.into()),
+            tmux_path: None,
+        })
+    }
+
+    fn pane() -> Pane {
+        Pane {
+            server: 7,
+            started: 8,
+            session: 1,
+            window: 3,
+            pane: 4,
+            activity: 10,
+            attached: false,
+            title: "API".into(),
+            command: "bash".into(),
+            event: "waiting:a".into(),
+        }
+    }
+
+    #[test]
+    fn inventory_identity() {
+        let mut s = server("one");
+        let p = pane();
+        s.receive(
+            vec![
+                p.clone(),
+                Pane {
+                    session: 2,
+                    ..p.clone()
+                },
+            ],
+            true,
+        );
+        let r = rows(0, &s, "api");
+        assert_eq!((r.len(), unique_panes(&r)), (2, 1));
+        assert_ne!(Key::of(0, &p), Key::of(1, &p));
+        assert!(r[0].needs);
+        s.muted.insert(1);
+        assert!(!rows(0, &s, "bash")[0].needs);
+        assert!(rows(0, &s, "absent").is_empty());
+
+        let mut second = server("two");
+        second.receive(vec![p], true);
+        let mut both = rows(0, &s, "");
+        both.extend(rows(1, &second, ""));
+        assert_eq!(unique_panes(&both), 2);
+        assert!(rows(1, &second, "one").is_empty());
+    }
+
+    #[test]
+    fn group_search_preserves_panes_and_status() {
+        let mut s = server("one");
+        s.receive(
+            vec![
+                pane(),
+                Pane {
+                    pane: 5,
+                    event: "error:b".into(),
+                    command: "codex".into(),
+                    ..pane()
+                },
+                Pane {
+                    session: 2,
+                    event: "done:c".into(),
+                    ..pane()
+                },
+            ],
+            true,
+        );
+        s.favorites.insert(2);
+        assert_eq!(rows(0, &s, "")[0].key.session, 2);
+        for query in ["%5", "CODEX", "ERROR"] {
+            let matches = rows(0, &s, query);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].panes.len(), 2);
+            assert_eq!(matches[0].state, "error");
+            assert!(matches[0].needs);
+        }
+    }
+
+    #[test]
+    fn activity_is_evidence_only_and_explicit_events_win() {
+        let mut s = server("one");
+        let mut p = Pane {
+            event: String::new(),
+            ..pane()
+        };
+        s.receive(vec![p.clone()], true);
+        assert_eq!(rows(0, &s, "")[0].state, "watching");
+        p.activity += 1;
+        s.receive(vec![p.clone()], true);
+        assert!(!rows(0, &s, "active")[0].needs);
+        p.event = "waiting:prompt".into();
+        s.receive(vec![p.clone()], true);
+        assert_eq!(rows(0, &s, "")[0].state, "waiting");
+        p.started += 1;
+        p.event.clear();
+        s.receive(vec![p], true);
+        assert_eq!(rows(0, &s, "")[0].state, "watching");
+    }
+
+    #[test]
+    fn activity_history_is_bounded_and_identity_scoped() {
+        let mut s = server("one");
+        let mut p = Pane {
+            event: String::new(),
+            ..pane()
+        };
+        let key = Key::of(0, &p);
+        s.receive(vec![p.clone()], true);
+        assert!(s.history[&key].is_empty());
+        for _ in 0..40 {
+            p.activity += 1;
+            s.receive(vec![p.clone()], true);
+        }
+        assert_eq!(s.history[&key].len(), 32);
+        assert!(s.history[&key].iter().all(|changed| *changed));
+        s.receive(vec![p.clone()], true);
+        assert_eq!(s.history[&key].back(), Some(&false));
+        assert_eq!(rows(0, &s, "")[0].state, "active");
+        s.receive(vec![p.clone()], true);
+        assert_eq!(rows(0, &s, "")[0].state, "quiet");
+        p.started += 1;
+        s.receive(vec![p.clone()], true);
+        assert!(!s.history.contains_key(&key));
+        assert!(s.history[&Key::of(0, &p)].is_empty());
+        s.receive(vec![], true);
+        assert!(s.history.is_empty());
+        s.receive(vec![p], true);
+        s.reset();
+        assert!(s.history.is_empty());
+    }
+}

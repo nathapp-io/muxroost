@@ -1,22 +1,38 @@
 mod alerts;
 mod connect;
 mod dashboard;
+mod lifecycle;
+mod mini;
 mod preferences;
 mod remote;
+mod sessions;
 mod terminal;
+mod theme;
+mod workspace;
 
+use dashboard::Scope;
 use eframe::egui::{self, ViewportCommand as Win};
-use preferences::Preferences;
+use preferences::{Preferences, SavedCreation, SavedKey};
 use remote::{Config, Host, Pane};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
     time::{Duration, Instant},
 };
 use terminal::Tab;
 
+// Presence snapshots the opt-in at dispatch. Keep it through disconnects
+// and failed inventories, even when the worker never returns a reply.
+struct ProtectedCreation {
+    before: HashSet<sessions::Key>,
+    returned: Option<sessions::Key>,
+}
+
 struct Server {
+    creation: Option<ProtectedCreation>,
     host: Host,
+    slot: usize,
+    history: HashMap<sessions::Key, VecDeque<bool>>,
     panes: Vec<Pane>,
     status: String,
     details: String,
@@ -25,6 +41,7 @@ struct Server {
     favorites: HashSet<u64>,
     changes: HashSet<u64>,
     last_seen: Option<Instant>,
+    epoch: u64,
     generation: u64,
     failures: u32,
     paused: bool,
@@ -37,6 +54,9 @@ impl Server {
     fn new(host: Host) -> Self {
         Self {
             host,
+            slot: 0,
+            creation: None,
+            history: HashMap::new(),
             panes: vec![],
             status: "Connecting".into(),
             details: String::new(),
@@ -44,6 +64,7 @@ impl Server {
             paused: false,
             busy: false,
             pending: None,
+            epoch: 0,
             generation: 0,
             failures: 0,
             alerts: Default::default(),
@@ -56,15 +77,28 @@ impl Server {
     fn online(&self) -> bool {
         matches!(self.status.as_str(), "Online" | "No server")
     }
+    fn reconcile_creation(&mut self) {
+        // Explicit user acknowledgement only. Keep all existing locks.
+        if self.online() && !self.busy && !self.paused {
+            self.creation = None;
+        }
+    }
     fn reset(&mut self) {
         if let Some(handle) = self.pending.take() {
             handle.abort();
         }
+        let epoch = self.epoch + 1;
         let generation = self.generation + 1;
+        let slot = self.slot;
+        let creation = self.creation.take();
         *self = Self::new(self.host.clone());
+        self.creation = creation;
+        self.slot = slot;
+        self.epoch = epoch;
         self.generation = generation;
     }
     fn receive(&mut self, rows: Vec<Pane>, quiet: bool) {
+        sessions::update_history(self.slot, &self.panes, &rows, &mut self.history);
         let old: HashMap<_, _> = self.panes.iter().map(|p| (p.window, p.activity)).collect();
         if let (Some(a), Some(b)) = (self.panes.first(), rows.first()) {
             if (a.server, a.started) != (b.server, b.started) {
@@ -100,8 +134,10 @@ enum Task {
     Refresh,
     Create(Option<Pane>),
     NewSession(String),
+    Kill(Pane),
 }
 struct Reply {
+    created: Option<sessions::Key>,
     id: usize,
     generation: u64,
     rows: Result<Vec<Pane>, String>,
@@ -130,12 +166,15 @@ impl Drop for Watch {
 }
 #[derive(Default)]
 struct Form {
+    display_name: String,
     alias: String,
     username: String,
     socket: String,
     path: String,
     local: bool,
-    remember: bool,
+    port: String,
+    group: String,
+    original: Option<Host>,
 }
 
 struct App {
@@ -145,29 +184,32 @@ struct App {
     capture_tx: mpsc::Sender<Capture>,
     capture_rx: mpsc::Receiver<Capture>,
     watch: Option<Watch>,
+    preview_key: Option<sessions::Key>,
     serial: u64,
     servers: Vec<Server>,
     prefs: Preferences,
     filter: String,
     aliases: Vec<String>,
     form: Form,
-    active_host: Option<usize>,
+    scope: Scope,
     adding: bool,
+    host_drawer: bool,
     settings: bool,
-    focused_only: bool,
     text: String,
-    mini: bool,
-    restore_size: egui::Vec2,
-    tabs: Vec<Tab>,
-    selected: Option<usize>,
+    mini: Option<mini::Desktop>,
+    tabs: HashMap<sessions::Key, Tab>,
+    workspace: workspace::Workspace,
+    terminal_layout: Option<dashboard::TerminalLayout>,
+    visible_tab: Option<sessions::Key>,
+    confirmation: Option<lifecycle::Confirmation>,
+    chooser_open: bool,
+    expanded: bool,
     create: Option<usize>,
     name: String,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let (capture_tx, capture_rx) = mpsc::channel();
         let mut prefs = Preferences::load(cc);
         let mut text = String::new();
         let config = std::env::args_os()
@@ -189,7 +231,15 @@ impl App {
             cc.egui_ctx
                 .send_viewport_cmd(Win::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         }
-        let mut app = Self {
+        let mut app = Self::empty(prefs, connect::aliases(), text);
+        app.startup(config.hosts);
+        app
+    }
+
+    fn empty(prefs: Preferences, aliases: Vec<String>, text: String) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (capture_tx, capture_rx) = mpsc::channel();
+        Self {
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -200,83 +250,241 @@ impl App {
             capture_tx,
             capture_rx,
             watch: None,
+            preview_key: None,
             serial: 0,
             servers: vec![],
             prefs,
             filter: String::new(),
-            aliases: connect::aliases(),
+            aliases,
             form: Default::default(),
-            active_host: None,
+            scope: Scope::default(),
             adding: true,
+            host_drawer: false,
             settings: false,
-            focused_only: false,
             text,
-            mini: false,
-            restore_size: egui::vec2(980., 700.),
-            tabs: vec![],
-            selected: None,
+            mini: None,
+            tabs: HashMap::new(),
+            workspace: workspace::Workspace::default(),
+            terminal_layout: None,
+            visible_tab: None,
+            confirmation: None,
+            chooser_open: false,
+            expanded: false,
             create: None,
             name: String::new(),
-        };
-        for h in config.hosts {
-            app.add(h, false);
         }
-        app
+    }
+
+    fn startup(&mut self, configured: Vec<Host>) {
+        // References alone never grant permission to connect or save a profile.
+        let mut tabs = Vec::new();
+        if self.prefs.restore_tabs {
+            for tab in std::mem::take(&mut self.prefs.tabs) {
+                if self.prefs.trusted(&tab.host) && !tabs.contains(&tab) {
+                    tabs.push(tab);
+                }
+            }
+        }
+        self.prefs.tabs = tabs;
+        let locks = std::mem::take(&mut self.prefs.locks);
+        self.prefs.locks = locks
+            .into_iter()
+            .filter_map(|mut r| {
+                r.host = self.prefs.protection_host(&r.host)?;
+                Some(r)
+            })
+            .collect();
+        let creations = std::mem::take(&mut self.prefs.creations);
+        self.prefs.creations = creations
+            .into_iter()
+            .filter_map(|mut r| {
+                r.host = self.prefs.protection_host(&r.host)?;
+                Some(r)
+            })
+            .collect();
+
+        let local = self
+            .prefs
+            .tabs
+            .iter()
+            .chain(&self.prefs.locks)
+            .map(|r| &r.host)
+            .chain(self.prefs.creations.iter().map(|r| &r.host))
+            .find(|h| h.local() && h.socket.is_none() && h.tmux_path.is_none())
+            .cloned();
+        let profiles = self.prefs.saved.clone();
+        for (host, explicit) in configured
+            .into_iter()
+            .map(|h| (h, true))
+            .chain(profiles.into_iter().chain(local).map(|h| (h, false)))
+        {
+            if lifecycle::startup(
+                host.local(),
+                explicit,
+                self.prefs.saved.contains(&host),
+                self.prefs.reconnect,
+            ) && !self.servers.iter().any(|s| s.host.same_destination(&host))
+            {
+                self.add(host, false);
+            }
+        }
+        self.scope = Scope::default();
+    }
+
+    fn forget(&mut self, host: &Host) {
+        self.prefs.forget(host);
+        if let Some(id) = self
+            .servers
+            .iter()
+            .position(|s| s.host.same_destination(host))
+        {
+            let w = &mut self.workspace;
+            w.forgotten_tabs
+                .extend(w.order.iter().copied().filter(|k| k.host == id));
+            w.forgotten_locks
+                .extend(w.protected.iter().copied().filter(|k| k.host == id));
+        }
+    }
+
+    fn reference(&self, key: sessions::Key) -> SavedKey {
+        SavedKey {
+            host: self.servers[key.host].host.clone(),
+            pid: key.pid,
+            started: key.started,
+            session: key.session,
+        }
+    }
+
+    fn snapshot(&self) -> Preferences {
+        // prefs.tabs holds the original ordered placeholders, including those
+        // now activated. Only append new tabs. Pending locks survive offline saves.
+        let mut prefs = self.prefs.clone();
+        let w = &self.workspace;
+        if prefs.restore_tabs {
+            for &key in &w.order {
+                if w.forgotten_tabs.contains(&key) {
+                    continue;
+                }
+                let saved = self.reference(key);
+                if prefs.trusted(&saved.host) && !prefs.tabs.contains(&saved) {
+                    prefs.tabs.push(saved);
+                }
+            }
+        } else {
+            prefs.tabs.clear();
+        }
+        for &key in w.protected.difference(&w.forgotten_locks) {
+            // Save the numeric restriction even before a replacement profile
+            // responds. It grants no connection or attachment permission.
+            let mut saved = self.reference(key);
+            if let Some(host) = prefs.protection_host(&saved.host) {
+                saved.host = host;
+                if !prefs.locks.contains(&saved) {
+                    prefs.locks.push(saved);
+                }
+            }
+        }
+        for server in &self.servers {
+            if let Some(pending) = &server.creation {
+                if let Some(host) = prefs.protection_host(&server.host) {
+                    prefs.creations.push(SavedCreation {
+                        host,
+                        before: pending.before.iter().copied().map(Into::into).collect(),
+                        returned: pending.returned.map(Into::into),
+                    });
+                }
+            }
+        }
+        prefs
     }
 
     fn add(&mut self, mut host: Host, save: bool) {
-        if host
-            .tmux_path
-            .as_deref()
-            .is_some_and(|p| !remote::valid_tmux_path(p))
-        {
-            self.text =
-                "Enter an absolute path ending in /tmux, without spaces or shell syntax.".into();
-            return;
-        }
-        if !host.local() {
-            host.alias = match remote::parse_destination(&host.alias, "") {
-                Ok(alias) => alias,
-                Err(e) => {
-                    self.text = e;
-                    return;
-                }
-            };
-        }
-        if host.socket.as_deref().is_some_and(|s| !remote::valid(s)) {
-            self.text = "Use a tmux socket name such as work or leave it blank.".into();
+        if let Err(error) = host.validate() {
+            self.text = error;
             return;
         }
         let id = if let Some(id) = self
             .servers
             .iter()
-            .position(|s| s.host.alias == host.alias && s.host.socket == host.socket)
+            .position(|s| s.host.same_destination(&host))
         {
-            let server = &mut self.servers[id];
+            let server = &self.servers[id];
             if server.busy {
                 self.text = "A request is still running for this host.".into();
                 return;
             }
-            if server.host != host && self.tabs.iter().any(|t| t.server_id == id) {
+            if server.host != host && self.tabs.keys().any(|key| key.host == id) {
                 self.text = "Detach this host’s terminals before changing its tmux path.".into();
                 return;
             }
+            // A different executable may reach the same server. Keep locks
+            // until authoritative inventory identifies the surviving keys.
+            if server.host != host {
+                // A temporary override must leave the previous profile's locks
+                // pending even when its inventory differs from the original.
+                if !save && self.prefs.trusted(&server.host) {
+                    for saved in self.snapshot().locks {
+                        if saved.host == server.host && !self.prefs.locks.contains(&saved) {
+                            self.prefs.locks.push(saved);
+                        }
+                    }
+                }
+            }
+            let server = &mut self.servers[id];
             server.reset();
             server.host = host.clone();
+            if self.create == Some(id) {
+                self.create = None;
+                self.name.clear();
+            }
             id
         } else {
-            self.servers.push(Server::new(host.clone()));
+            let mut server = Server::new(host.clone());
+            server.slot = self.servers.len();
+            self.servers.push(server);
             self.servers.len() - 1
         };
-        if save {
-            self.prefs.remember(&host);
+        // Take the offline record into the live server before any request
+        // can run, even when a configured path overrides the saved one.
+        if let Some(index) = self
+            .prefs
+            .creations
+            .iter()
+            .position(|c| c.host.same_destination(&host))
+        {
+            let saved = self.prefs.creations.remove(index);
+            self.servers[id].creation = Some(ProtectedCreation {
+                before: saved
+                    .before
+                    .into_iter()
+                    .map(|identity| identity.key(id))
+                    .collect(),
+                returned: saved.returned.map(|identity| identity.key(id)),
+            });
         }
-        self.active_host = Some(id);
+        if save {
+            self.prefs.remember_host(&host);
+        }
+        self.scope = Scope::Host(id);
         self.filter.clear();
-        self.focused_only = false;
         self.watch = None;
         self.adding = false;
         self.form = Default::default();
+    }
+
+    fn protected(&self, key: sessions::Key) -> bool {
+        self.workspace.protected.contains(&key)
+            || self.prefs.locks.iter().any(|saved| {
+                self.servers[key.host].host.same_destination(&saved.host)
+                    && saved.key(key.host) == key
+            })
+    }
+
+    pub(crate) fn detach(&mut self, key: sessions::Key) {
+        let saved = self.reference(key);
+        self.prefs.tabs.retain(|r| r != &saved);
+        self.workspace.detach(key);
+        self.tabs.remove(&key);
     }
 
     fn disconnect(&mut self, id: usize) {
@@ -284,8 +492,12 @@ impl App {
         s.reset();
         s.paused = true;
         s.status = "Disconnected".into();
-        self.tabs.retain(|tab| tab.server_id != id);
-        self.selected = None;
+        self.prefs.tabs.retain(|r| r.host != s.host);
+        for key in self.workspace.order.clone() {
+            if key.host == id {
+                self.detach(key);
+            }
+        }
         self.text.clear();
         if self.watch.as_ref().is_some_and(|w| w.id == id) {
             self.watch = None;
@@ -300,6 +512,16 @@ impl App {
         if s.busy {
             return;
         }
+        let creating = matches!(&task, Task::Create(None) | Task::NewSession(_));
+        if s.creation.is_some() && (creating || matches!(&task, Task::Kill(_))) {
+            return;
+        }
+        if creating && self.prefs.protect_new {
+            s.creation = Some(ProtectedCreation {
+                before: s.panes.iter().map(|p| sessions::Key::of(id, p)).collect(),
+                returned: None,
+            });
+        }
         if let Some(job) = s.pending.take() {
             job.abort();
         }
@@ -313,25 +535,41 @@ impl App {
         s.pending = Some(
             self.runtime
                 .spawn(async move {
+                    let operation = if matches!(&task, Task::Kill(_)) {
+                        "Kill"
+                    } else {
+                        "Creation"
+                    };
                     let outcome = match task {
+                        Task::Kill(p) => Some(h.kill_session(&p).await),
                         Task::Poll | Task::Refresh => None,
                         Task::Create(Some(p)) => Some(h.window(&p).await),
-                        Task::Create(None) => Some(h.run("new-session -d").await),
-                        Task::NewSession(name) if remote::valid(&name) && !name.contains('.') => {
-                            Some(h.run(&format!("new-session -d -s {name}")).await)
-                        }
-                        Task::NewSession(_) => Some(Err("Invalid session name".into())),
+                        Task::Create(None) => Some(h.create_session(None).await),
+                        Task::NewSession(name) => Some(h.create_session(Some(&name)).await),
+                    };
+                    let created = if creating {
+                        outcome
+                            .as_ref()
+                            .and_then(|result| result.as_ref().ok())
+                            .and_then(|output| lifecycle::created_key(id, output))
+                    } else {
+                        None
                     };
                     let message = outcome.and_then(|result| result.err()).map(|e| {
                         format!(
-                            "Creation unconfirmed. Check the list before retrying. {}",
+                            "{operation} unconfirmed. Check the list before retrying. {}",
                             e.lines().next().unwrap_or("")
                         )
+                    });
+                    let message = message.or_else(|| {
+                        (creating && created.is_none())
+                            .then(|| "Creation unconfirmed. Check the list before retrying.".into())
                     });
                     let rows = h.list().await;
                     let _ = tx.send(Reply {
                         id,
                         generation,
+                        created,
                         rows,
                         message,
                     });
@@ -341,7 +579,17 @@ impl App {
         );
     }
 
+    fn can_preview(&self, id: usize, pane: &Pane) -> bool {
+        self.servers
+            .get(id)
+            .is_some_and(|s| s.online() && !s.paused && s.panes.iter().any(|p| p.same(pane)))
+    }
+
     fn watch(&mut self, id: usize, pane: Pane) {
+        if !self.can_preview(id, &pane) {
+            self.watch = None;
+            return;
+        }
         self.servers[id].changes.remove(&pane.window);
         self.serial += 1;
         self.watch = Some(Watch {
@@ -356,6 +604,14 @@ impl App {
         });
     }
     fn capture(&mut self, ctx: &egui::Context) {
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|w| !self.can_preview(w.id, &w.pane))
+        {
+            self.watch = None;
+            return;
+        }
         let Some(w) = self.watch.as_mut() else { return };
         while let Ok(reply) = self.capture_rx.try_recv() {
             if reply.token != w.token {
@@ -407,8 +663,57 @@ impl App {
             s.pending = None;
             s.busy = false;
             s.details.clear();
+            if let Some(pending) = &mut s.creation {
+                pending.returned = r.created.or(pending.returned);
+            }
+            let mut message = r.message;
             match r.rows {
-                Ok(rows) => s.receive(rows, self.prefs.quiet),
+                Ok(rows) => {
+                    let live: HashSet<_> =
+                        rows.iter().map(|p| sessions::Key::of(r.id, p)).collect();
+                    self.workspace
+                        .protected
+                        .retain(|key| key.host != r.id || live.contains(key));
+                    self.workspace
+                        .forgotten_locks
+                        .retain(|key| key.host != r.id || live.contains(key));
+                    // Consume pending protection only after an authoritative reply.
+                    // Subsequent unlocks must not be undone by the next poll.
+                    let protected = &mut self.workspace.protected;
+                    self.prefs.locks.retain(|saved| {
+                        if !s.host.same_destination(&saved.host) {
+                            return true;
+                        }
+                        let key = saved.key(r.id);
+                        if live.contains(&key) {
+                            protected.insert(key);
+                        }
+                        // A temporary override cannot invalidate a saved
+                        // profile's locks. Explicit unlock clears both copies.
+                        saved.host != s.host
+                    });
+                    if let Some(pending) = &mut s.creation {
+                        self.workspace.protected.extend(
+                            live.difference(&pending.before).copied().filter(|key| {
+                                lifecycle::creation_lock(true, pending.returned, *key)
+                            }),
+                        );
+                        if pending.returned.is_some_and(|key| live.contains(&key)) {
+                            s.creation = None;
+                        } else {
+                            // Another actor can create sessions before a delayed
+                            // command runs. No candidate proves which was ours.
+                            if pending.returned.is_none() && !live.is_subset(&pending.before) {
+                                message = Some(format!(
+                                    "{} · Creation unconfirmed. Newly observed sessions were protected. Review this host before retrying.",
+                                    s.host.label()
+                                ));
+                            }
+                            pending.before = live;
+                        }
+                    }
+                    s.receive(rows, self.prefs.quiet);
+                }
                 Err(e) => {
                     let (reason, details) = e.split_once('\n').unwrap_or((e.as_str(), ""));
                     s.details = details.into();
@@ -429,6 +734,7 @@ impl App {
                     s.panes.clear();
                     s.alerts = Default::default();
                     s.changes.clear();
+                    s.history.clear();
                     s.muted.clear();
                     s.favorites.clear();
                 }
@@ -441,7 +747,7 @@ impl App {
                 self.watch = None;
                 self.text = "Preview closed because the target changed or disconnected.".into();
             }
-            if let Some(m) = r.message {
+            if let Some(m) = message {
                 self.text = m;
             }
             let delay = if s.failures > 0 {
@@ -451,7 +757,7 @@ impl App {
             };
             s.next = Instant::now()
                 + Duration::from_secs(
-                    if self.mini || ctx.input(|i| i.viewport().minimized == Some(true)) {
+                    if self.mini.is_some() || ctx.input(|i| i.viewport().minimized == Some(true)) {
                         delay.max(10)
                     } else {
                         delay
@@ -464,8 +770,8 @@ impl App {
                 self.start(id, Task::Poll, ctx);
             }
         }
-        if !self.mini
-            && self.selected.is_none()
+        if self.mini.is_none()
+            && self.workspace.primary.is_none()
             && !self.settings
             && !self.adding
             && !ctx.input(|i| i.viewport().minimized == Some(true))
@@ -476,8 +782,15 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if self.mini.is_some() && self.prefs.pinned {
+            [0.; 4]
+        } else {
+            egui::Rgba::from(theme::BG).to_array()
+        }
+    }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, "prefs-v1", &self.prefs);
+        eframe::set_value(storage, "prefs-v1", &self.snapshot());
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(500));
@@ -490,13 +803,277 @@ fn main() -> eframe::Result<()> {
         "MuxRoost",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_transparent(true)
                 .with_inner_size([980., 700.])
                 .with_active(false),
             ..Default::default()
         },
         Box::new(|cc| {
-            dashboard::style(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(App::new(cc)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_first_creation_requires_explicit_empty_socket_recovery() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(
+            Host {
+                alias: ":local".into(),
+                port: None,
+                socket: Some("fixture-empty-socket".into()),
+                tmux_path: None,
+            },
+            false,
+        );
+        app.servers[0].creation = Some(ProtectedCreation {
+            before: HashSet::new(),
+            returned: None,
+        });
+        let ctx = egui::Context::default();
+        for reason in ["SSH timed out", "No server"] {
+            app.tx
+                .send(Reply {
+                    id: 0,
+                    generation: app.servers[0].generation,
+                    rows: Err(reason.into()),
+                    message: None,
+                    created: None,
+                })
+                .unwrap();
+            app.sync(&ctx);
+            assert!(app.servers[0].creation.is_some());
+            app.servers[0].reconcile_creation();
+            assert_eq!(app.servers[0].creation.is_none(), reason == "No server");
+            assert!(app.servers[0].pending.is_none());
+        }
+    }
+
+    #[test]
+    fn interrupted_creation_survives_disconnect_and_failed_inventory() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(
+            Host {
+                alias: ":local".into(),
+                port: None,
+                socket: Some("fixture-lost-reply".into()),
+                tmux_path: None,
+            },
+            false,
+        );
+        let pane = Pane {
+            server: 42,
+            started: 53,
+            session: 4,
+            window: 0,
+            pane: 1,
+            attached: false,
+            activity: 0,
+            title: "work".into(),
+            command: "sh".into(),
+            event: String::new(),
+        };
+        let old = sessions::Key::of(0, &pane);
+        let first = sessions::Key { session: 5, ..old };
+        let second = sessions::Key { session: 6, ..old };
+        let other = sessions::Key { host: 1, ..old };
+        app.workspace.protected.insert(other);
+        app.servers[0].creation = Some(ProtectedCreation {
+            before: HashSet::from([old]),
+            returned: None,
+        });
+        let stale = app.servers[0].generation;
+        app.disconnect(0);
+        let generation = app.servers[0].generation;
+        let ctx = egui::Context::default();
+        app.tx
+            .send(Reply {
+                id: 0,
+                generation: stale,
+                rows: Ok(vec![pane.clone()]),
+                message: None,
+                created: Some(first),
+            })
+            .unwrap();
+        app.tx
+            .send(Reply {
+                id: 0,
+                generation,
+                rows: Err("SSH timed out".into()),
+                message: None,
+                created: None,
+            })
+            .unwrap();
+        app.sync(&ctx);
+        assert!(app.servers[0].creation.is_some());
+        app.servers[0].reconcile_creation();
+        assert!(app.servers[0].creation.is_some());
+        app.tx
+            .send(Reply {
+                id: 0,
+                generation,
+                rows: Ok(vec![pane.clone()]),
+                message: None,
+                created: None,
+            })
+            .unwrap();
+        app.sync(&ctx);
+        assert!(app.servers[0].creation.is_some());
+        assert!(!app.workspace.protected.contains(&old));
+        app.tx
+            .send(Reply {
+                id: 0,
+                generation,
+                rows: Ok(vec![
+                    Pane {
+                        session: 5,
+                        ..pane.clone()
+                    },
+                    Pane {
+                        session: 6,
+                        ..pane.clone()
+                    },
+                    pane,
+                ]),
+                message: None,
+                created: None,
+            })
+            .unwrap();
+        app.sync(&ctx);
+        assert!(app.servers[0].creation.is_some());
+        assert!(app.workspace.protected.contains(&first));
+        app.servers[0].reconcile_creation();
+        assert!(app.servers[0].creation.is_none());
+        assert_eq!(
+            app.workspace.protected,
+            HashSet::from([other, first, second])
+        );
+        assert!(app.text.contains("Creation unconfirmed"));
+    }
+
+    #[test]
+    fn temporary_tmux_path_preserves_original_saved_lock() {
+        let host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: Some("fixture-temporary-path".into()),
+            tmux_path: None,
+        };
+        let saved = SavedKey {
+            host: host.clone(),
+            pid: 42,
+            started: 53,
+            session: 4,
+        };
+        let mut prefs = Preferences::default();
+        prefs.remember(&host);
+        prefs.locks.push(saved.clone());
+        let inventory = |app: &mut App, started| {
+            app.tx
+                .send(Reply {
+                    id: 0,
+                    generation: app.servers[0].generation,
+                    rows: Ok(vec![Pane {
+                        server: 42,
+                        started,
+                        session: 4,
+                        window: 0,
+                        pane: 1,
+                        attached: false,
+                        activity: 0,
+                        title: "work".into(),
+                        command: "sh".into(),
+                        event: String::new(),
+                    }]),
+                    message: None,
+                    created: None,
+                })
+                .unwrap();
+            app.sync(&egui::Context::default());
+        };
+        let mut app = App::empty(prefs, vec![], String::new());
+        app.startup(vec![]);
+        inventory(&mut app, 53);
+        assert!(app.prefs.locks.is_empty());
+        assert!(app.workspace.protected.contains(&saved.key(0)));
+
+        app.add(
+            Host {
+                tmux_path: Some("/usr/bin/tmux".into()),
+                ..host.clone()
+            },
+            false,
+        );
+        assert!(app.snapshot().locks == [saved.clone()]);
+        for started in [53, 54] {
+            inventory(&mut app, started);
+            assert!(app.snapshot().locks == [saved.clone()]);
+        }
+        let mut restarted = App::empty(app.snapshot(), vec![], String::new());
+        restarted.startup(vec![]);
+        assert!(restarted.servers[0].host == host);
+        inventory(&mut restarted, 53);
+        assert!(restarted.workspace.protected.contains(&saved.key(0)));
+    }
+
+    #[test]
+    fn equivalent_tmux_path_preserves_detached_session_lock() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let mut host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: Some("fixture-path-edit".into()),
+            tmux_path: None,
+        };
+        app.add(host.clone(), true);
+        let pane = Pane {
+            server: 42,
+            started: 53,
+            session: 4,
+            window: 0,
+            pane: 1,
+            attached: false,
+            activity: 0,
+            title: "work".into(),
+            command: "sh".into(),
+            event: String::new(),
+        };
+        let key = sessions::Key::of(0, &pane);
+        app.servers[0].receive(vec![pane.clone()], true);
+        app.workspace.open(key);
+        app.workspace.protected.insert(key);
+        app.detach(key);
+
+        let epoch = app.servers[0].epoch;
+        host.tmux_path = Some("/usr/bin/tmux".into());
+        app.add(host, true);
+        assert!(app.snapshot().locks == [app.reference(key)]);
+        assert_eq!(app.servers.len(), 1);
+        assert_ne!(app.servers[0].epoch, epoch);
+        assert!(app.workspace.protected.contains(&key));
+
+        // Inject inventory replies without starting any tmux processes.
+        for (started, retained) in [(53, true), (54, false)] {
+            app.tx
+                .send(Reply {
+                    id: 0,
+                    generation: app.servers[0].generation,
+                    rows: Ok(vec![Pane {
+                        started,
+                        ..pane.clone()
+                    }]),
+                    message: None,
+                    created: None,
+                })
+                .unwrap();
+            app.sync(&egui::Context::default());
+            assert_eq!(app.workspace.protected.contains(&key), retained);
+            assert_eq!(app.snapshot().locks.contains(&app.reference(key)), retained);
+        }
+    }
 }

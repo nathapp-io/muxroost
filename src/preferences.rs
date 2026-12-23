@@ -1,12 +1,78 @@
-use crate::remote::Host;
+use crate::{remote::Host, sessions::Key};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedKey {
+    pub host: Host,
+    pub pid: u64,
+    pub started: u64,
+    pub session: u64,
+}
+
+impl SavedKey {
+    pub(crate) fn key(&self, host: usize) -> crate::sessions::Key {
+        crate::sessions::Key {
+            host,
+            pid: self.pid,
+            started: self.started,
+            session: self.session,
+        }
+    }
+}
+
+// The server slot can change across restarts. Bind numeric identities to
+// the trusted profile once and reconstruct slot keys only after connection.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Identity {
+    pid: u64,
+    started: u64,
+    session: u64,
+}
+
+impl From<Key> for Identity {
+    fn from(key: Key) -> Self {
+        Self {
+            pid: key.pid,
+            started: key.started,
+            session: key.session,
+        }
+    }
+}
+
+impl Identity {
+    pub(crate) fn key(self, host: usize) -> Key {
+        Key {
+            host,
+            pid: self.pid,
+            started: self.started,
+            session: self.session,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SavedCreation {
+    pub host: Host,
+    pub before: Vec<Identity>,
+    pub returned: Option<Identity>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub saved: Vec<Host>,
+    pub(crate) groups: BTreeMap<String, String>,
+    pub(crate) display_names: BTreeMap<String, String>,
+    pub restore_tabs: bool,
+    pub reconnect: bool,
+    pub tabs: Vec<SavedKey>,
+    pub locks: Vec<SavedKey>,
+    pub creations: Vec<SavedCreation>,
     pub pinned: bool,
+    pub mini_opacity: u8,
     pub quiet: bool,
+    pub protect_new: bool,
     pub interval: u64,
     pub font_size: f32,
     pub terminal: String,
@@ -16,8 +82,17 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             saved: vec![],
+            groups: BTreeMap::new(),
+            display_names: BTreeMap::new(),
+            restore_tabs: true,
+            reconnect: false,
+            tabs: vec![],
+            locks: vec![],
+            creations: vec![],
             pinned: false,
+            mini_opacity: 85,
             quiet: true,
+            protect_new: false,
             interval: 3,
             font_size: 14.,
             terminal: crate::connect::default_terminal(),
@@ -26,21 +101,169 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    // Use the same identity as Host::same_destination. Changing the tmux path
+    // keeps the name and group without authorizing the new executable for startup.
+    fn profile_key(host: &Host) -> String {
+        format!(
+            "{} / {}",
+            host.endpoint(),
+            host.socket.as_deref().unwrap_or("default")
+        )
+    }
+
+    pub(crate) fn display_name(&self, host: &Host) -> Option<&str> {
+        self.display_names
+            .get(&Self::profile_key(host))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn host_label(&self, host: &Host) -> String {
+        self.display_name(host)
+            .map_or_else(|| host.label(), str::to_owned)
+    }
+
+    pub(crate) fn set_display_name(&mut self, host: &Host, name: &str) {
+        if !self.saved.contains(host) {
+            return;
+        }
+        let key = Self::profile_key(host);
+        let name = name.trim();
+        if name.is_empty() {
+            self.display_names.remove(&key);
+        } else {
+            self.display_names.insert(key, name.into());
+        }
+    }
+
+    pub(crate) fn group(&self, host: &Host) -> &str {
+        self.groups
+            .get(&Self::profile_key(host))
+            .map_or("", String::as_str)
+    }
+
+    pub(crate) fn set_group(&mut self, host: &Host, name: String) {
+        if !self.saved.contains(host) {
+            return;
+        }
+        let key = Self::profile_key(host);
+        if name.is_empty() {
+            self.groups.remove(&key);
+        } else {
+            self.groups.insert(key, name);
+        }
+    }
+
+    pub(crate) fn grouped_saved(&self) -> BTreeMap<&str, Vec<&Host>> {
+        let mut groups = BTreeMap::new();
+        for host in &self.saved {
+            groups
+                .entry(self.group(host).trim())
+                .or_insert_with(Vec::new)
+                .push(host);
+        }
+        groups
+    }
+
     pub fn load(cc: &eframe::CreationContext<'_>) -> Self {
         let mut prefs: Self = cc
             .storage
             .and_then(|s| eframe::get_value(s, "prefs-v1"))
             .unwrap_or_default();
+        prefs.mini_opacity = prefs.mini_opacity.clamp(60, 100);
         prefs.interval = prefs.interval.clamp(2, 30);
         prefs.font_size = prefs.font_size.clamp(11., 24.);
         prefs
     }
+    pub(crate) fn trusted(&self, host: &Host) -> bool {
+        (host.local() && host.socket.is_none() && host.tmux_path.is_none())
+            || self.saved.contains(host)
+    }
+
+    // Never persist a temporary executable or infer an SSH connection grant.
+    pub(crate) fn protection_host(&self, host: &Host) -> Option<Host> {
+        if self.trusted(host) {
+            return Some(host.clone());
+        }
+        self.saved
+            .iter()
+            .find(|h| h.same_destination(host))
+            .cloned()
+            .or_else(|| {
+                let local = Host {
+                    alias: ":local".into(),
+                    port: None,
+                    socket: None,
+                    tmux_path: None,
+                };
+                local.same_destination(host).then_some(local)
+            })
+    }
+
+    pub(crate) fn remember_host(&mut self, host: &Host) {
+        // A saved replacement must not discard locks still awaiting inventory.
+        for saved in &mut self.locks {
+            if host.same_destination(&saved.host) {
+                saved.host = host.clone();
+            }
+        }
+        self.remember(host);
+    }
+
     pub fn remember(&mut self, host: &Host) {
-        self.forget(host);
+        let replaced = |h: &Host| h.same_destination(host) && h != host;
+        self.saved.retain(|h| !replaced(h));
+        self.tabs.retain(|r| !replaced(&r.host));
+        self.locks.retain(|r| !replaced(&r.host));
+        if self.saved.contains(host) {
+            return;
+        }
         self.saved.push(host.clone());
     }
     pub fn forget(&mut self, host: &Host) {
-        self.saved
-            .retain(|h| h.alias != host.alias || h.socket != host.socket);
+        if self.saved.contains(host) {
+            self.groups.remove(&Self::profile_key(host));
+            self.display_names.remove(&Self::profile_key(host));
+        }
+        self.saved.retain(|h| h != host);
+        self.tabs.retain(|r| &r.host != host);
+        self.locks.retain(|r| &r.host != host);
+        self.creations.retain(|r| &r.host != host);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_groups_are_opt_in_and_scoped_to_destination() {
+        let mut prefs: Preferences = toml::from_str("saved = []").unwrap();
+        let mut host = Host {
+            alias: "dev".into(),
+            port: None,
+            socket: None,
+            tmux_path: None,
+        };
+        prefs.set_group(&host, "private".into());
+        assert!(prefs.groups.is_empty());
+        prefs.remember(&host);
+        prefs.set_group(&host, "Build".into());
+        let other = Host {
+            socket: Some("two".into()),
+            ..host.clone()
+        };
+        prefs.remember(&other);
+        host.tmux_path = Some("/usr/local/bin/tmux".into());
+        prefs.remember_host(&host);
+        let mut restored: Preferences = toml::from_str(&toml::to_string(&prefs).unwrap()).unwrap();
+        assert!(!restored.reconnect);
+        assert_eq!(restored.grouped_saved().len(), 2);
+        assert_eq!(restored.group(&host), "Build");
+        restored.set_group(&other, "Build ".into());
+        assert_eq!(restored.grouped_saved()["Build"].len(), 2);
+        restored.set_group(&other, String::new());
+        restored.forget(&host);
+        assert!(restored.groups.is_empty());
+        assert_eq!(restored.saved.len(), 1);
     }
 }

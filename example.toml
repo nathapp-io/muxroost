@@ -2,6 +2,7 @@
 # terminal = "xterm" # Linux executable supporting -e
 [[hosts]]
 alias = "dev-box"
+# port = 2222 # Optional SSH port. Omit to use your SSH config.
 # socket = "work" # Optional tmux -L name
 # tmux_path = "/custom/tools/tmux" # Optional absolute path on the remote host
 
