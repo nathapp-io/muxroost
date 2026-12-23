@@ -1,0 +1,88 @@
+# Match footer segments rather than arbitrary numbers in the conversation.
+# Generic task totals may include the agents or shells already listed.
+function work(line,    parts,k,j,t,count,job_count) {
+    gsub(/  +/, " · ", line)
+    gsub(/[[:space:]]+/, " ", line)
+    k = split(line, parts, / · | • | │ | \| /)
+    for (j = 1; j <= k; ++j) {
+        t = parts[j]
+        sub(/^[[:space:]│]+/, "", t)
+        sub(/[[:space:]│]+$/, "", t)
+        if (agent == "nax" && line ~ / · / && t ~ /^((plan|run|publish) [^ ]+( [0-9]+\/[0-9]+)?( \$[0-9.]+)?|bot_(review|fix) #[0-9]+)( \+[0-9]+)?$/) {
+            job_count++
+            if (match(t, / \+[0-9]+$/)) job_count += substr(t, RSTART+2) + 0
+            continue
+        }
+        sub(/^running /, "", t)
+        sub(/ in (the )?background$/, "", t)
+        if (t ~ /^[0-9]+ tasks? running$/) sub(/ task/, " background task", t)
+        sub(/ (running|active)$/, "", t)
+        if (t !~ /^[1-9][0-9]?[0-9]? /) continue
+        count = t + 0
+        sub(/^[0-9]+ /, "", t)
+        if (t ~ /^(background )?(sub-?)?agents?$/ && count > agents) agents = count
+        if (t ~ /^background (terminals?|shells?|commands?)$/ ||
+            (agent != "codex" && t ~ /^(shells?|bash(es)?)$/)) {
+            if (count > shells) shells = count
+        }
+        if (t ~ /^background tasks?$/ && count > tasks) tasks = count
+    }
+    if (job_count > jobs) jobs = job_count
+}
+# Claude's agent switcher counts the main thread too. Its specific wait
+# message appears above the input box, often well above the last four rows.
+# Scan bottom-up so that an older transcript line cannot override the footer.
+function claude_work(line, below,    count) {
+    if (!managed && match(line, /←[[:space:]]+[1-9][0-9]?[0-9]?[[:space:]]+agents?([[:space:]]|$)/)) {
+        count = substr(line, RSTART, RLENGTH)
+        sub(/^[^0-9]+/, "", count)
+        managed = count + 0
+    }
+    if (!pending && (below == "" || below ~ /^[[:space:]]*(──|--|❯)/) &&
+        line ~ /^[^[:alnum:]]*waiting for [1-9][0-9]?[0-9]? background agents? to finish[^[:alnum:]]*$/) {
+        sub(/^.*waiting for /, "", line)
+        pending = line + 0
+    }
+}
+
+# Only inspect the last few nonblank lines of the visible screen. A footer
+# can span multiple rows, and a busy agent can still show its input prompt.
+NF { lines[n++ % 12] = tolower($0) }
+END {
+    run = agent == "nax-run"
+    if (run) agent = "nax"
+    for (i = 1; i <= 12 && i <= n; i++) {
+        s = lines[(n-i) % 12]
+        if (i <= 4) work(s)
+        if (i <= 5 && s ~ /^[[:space:]]*(⏺ |● )?(background (task|command|shell|terminal)|subagent) .*(failed|exited with (code|status) [1-9])/) error = 1
+        if (s ~ /esc to interrupt|esc to stop|ctrl[+-]c to interrupt/) busy = 1
+        if (i <= 5 && s ~ /^[[:space:]]*(error:|api error:|■ |run failed:|fatal:)/) error = 1
+        if (agent == "codex") {
+            if (s ~ /would you like to (run the following command|make the following edits)|enter to confirm.*esc|press enter to confirm|enter to submit.*(esc|tab)|yes, proceed \(y\)/) waiting = 1
+            if (i <= 5 && s ~ /^[[:space:]]*›|\? for shortcuts/) idle = 1
+        } else if (agent == "claude") {
+            claude_work(s, i == 1 ? "" : lines[(n-i+1) % 12])
+            if (s ~ /do you want to (proceed|allow|make this edit)|enter to select.*esc to cancel|enter to confirm.*esc to cancel|esc to cancel.*tab to amend|yes, allow once/) waiting = 1
+            if (i <= 5 && s ~ /^[[:space:]]*❯([[:space:]]|$)|\? for shortcuts|shift\+tab to cycle/) idle = 1
+        } else if (agent == "nax") {
+            if (s ~ /esc to deny|esc to cancel|type your answer · enter to send|approval required/) waiting = 1
+            if (i <= 4 && s ~ /\/ commands|shift\+tab to cycle/) idle = 1
+            if (s ~ /starting chat · ctrl\+c to cancel/) busy = 1
+        }
+    }
+    if (pending) agents = pending
+    else if (managed > 1 && !agents) agents = managed - 1
+    tasks -= agents + shells
+    if (tasks < 0) tasks = 0
+    tasks += jobs
+    if (waiting) state = "waiting"
+    else if (error) state = "error"
+    else if (busy || (run && n)) state = "working"
+    else if (agents || shells || tasks) state = "background"
+    else if (idle) state = "idle"
+    if (state != "") {
+        token = state ":" agent (run ? "-run-auto" : "-auto")
+        if (agents || shells || tasks) token = token sprintf(",%d,%d,%d", agents, shells, tasks)
+        print token
+    }
+}

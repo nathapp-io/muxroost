@@ -70,8 +70,15 @@ pub struct Preferences {
     pub locks: Vec<SavedKey>,
     pub creations: Vec<SavedCreation>,
     pub pinned: bool,
+    pub expanded_on_launch: Option<([f32; 2], bool)>,
+    #[serde(alias = "shift_tab")]
+    pub cycle_tabs: bool,
     pub mini_opacity: u8,
     pub quiet: bool,
+    pub notifications: crate::alerts::Policy,
+    pub shortcuts: [char; 3],
+    pub global_shortcuts: bool,
+    pub tray: bool,
     pub protect_new: bool,
     pub interval: u64,
     pub font_size: f32,
@@ -90,8 +97,14 @@ impl Default for Preferences {
             locks: vec![],
             creations: vec![],
             pinned: false,
+            expanded_on_launch: None,
+            cycle_tabs: true,
             mini_opacity: 85,
             quiet: true,
+            notifications: Default::default(),
+            shortcuts: ['M', 'P', 'B'],
+            global_shortcuts: false,
+            tray: true,
             protect_new: false,
             interval: 3,
             font_size: 14.,
@@ -169,6 +182,12 @@ impl Preferences {
             .storage
             .and_then(|s| eframe::get_value(s, "prefs-v1"))
             .unwrap_or_default();
+        for (i, key) in prefs.shortcuts.iter().enumerate() {
+            if !key.is_ascii_uppercase() || prefs.shortcuts[..i].contains(key) {
+                prefs.shortcuts = Self::default().shortcuts;
+                break;
+            }
+        }
         prefs.mini_opacity = prefs.mini_opacity.clamp(60, 100);
         prefs.interval = prefs.interval.clamp(2, 30);
         prefs.font_size = prefs.font_size.clamp(11., 24.);

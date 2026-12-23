@@ -1,0 +1,514 @@
+// Desktop integration runs on its own native event loop. Only labels, states
+// and opaque numeric targets cross the pipe, never commands or terminal text.
+use super::*;
+use std::{fmt::Write, process::Stdio};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    sync::watch,
+};
+
+#[derive(Clone, Default, PartialEq)]
+struct Snapshot {
+    tray: bool,
+    keys: String,
+    menu: String,
+}
+
+impl Snapshot {
+    fn from_app(app: &App) -> Self {
+        let keys = if app.prefs.global_shortcuts {
+            app.prefs.shortcuts[..2].iter().collect()
+        } else {
+            String::new()
+        };
+        let mut view = Self {
+            tray: app.prefs.tray,
+            keys,
+            menu: String::new(),
+        };
+        if !view.tray {
+            return view;
+        }
+        let mut rows: Vec<_> = app
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.online() && !s.paused)
+            .flat_map(|(id, s)| sessions::rows(id, s, ""))
+            .collect();
+        rows.sort_by_key(|r| (!r.needs, !r.pinned));
+        let needs = rows.iter().filter(|r| r.needs).count();
+        let working = rows.iter().filter(|r| r.state == "working").count();
+        let background = rows.iter().filter(|r| r.state == "background").count();
+        let active = rows.iter().filter(|r| r.state == "active").count();
+        let icon = if needs > 0 {
+            "attention"
+        } else if working + active + background > 0 {
+            "busy"
+        } else {
+            "idle"
+        };
+        let badge = if needs > 0 {
+            format!("!{needs}")
+        } else {
+            format!("{}", working + active + background)
+        };
+        let quiet = if app.prefs.quiet {
+            "Turn off quiet mode"
+        } else {
+            "Turn on quiet mode"
+        };
+        view.menu = format!("{icon}\t{badge}\t-\t{} sessions · {working} working · {active} active · {background} background · {needs} alerts\tmini\tOpen Mini\tdashboard\tDashboard",rows.len());
+        for row in rows.iter().take(30) {
+            let k = row.key;
+            let s = &app.servers[k.host];
+            let title = clean(&row.panes[0].title);
+            let source = row
+                .panes
+                .iter()
+                .find(|p| p.state() == row.state)
+                .and_then(Pane::source)
+                .map(|s| format!("{s} "))
+                .unwrap_or_default();
+            let host = clean(&app.prefs.host_label(&s.host));
+            let _ = write!(
+                view.menu,
+                "\topen/{}/{}/{}/{}/{}\t{source}{} · {title} / {host}",
+                k.host, s.epoch, k.pid, k.started, k.session, row.state
+            );
+        }
+        if rows.len() > 30 {
+            view.menu.push_str("\tdashboard\tShow all sessions");
+        }
+        let _ = write!(view.menu, "\tquiet\t{quiet}\tquit\tQuit MuxRoost");
+        view
+    }
+}
+
+fn clean(label: &str) -> String {
+    label.chars().filter(|c| !c.is_control()).take(48).collect()
+}
+
+pub struct Bridge {
+    tx: watch::Sender<Snapshot>,
+    pub(crate) actions: mpsc::Sender<String>,
+    rx: mpsc::Receiver<String>,
+    tray_status: String,
+    key_status: String,
+}
+
+impl Bridge {
+    pub fn new(runtime: &tokio::runtime::Runtime, ctx: egui::Context) -> Self {
+        let (tx, mut state) = watch::channel(Snapshot::default());
+        let (send, rx) = mpsc::channel();
+        let actions = send.clone();
+        runtime.spawn(async move {
+            let report = |message: String| {
+                let _ = send.send(message);
+                ctx.request_repaint();
+            };
+            loop {
+                if state.has_changed().is_err() {
+                    break;
+                }
+                let initial = state.borrow_and_update().clone();
+                if !initial.tray && initial.keys.is_empty() {
+                    if state.changed().await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                report("reset".into());
+                if serve(&initial, &mut state, &report).await.is_err() {
+                    report("failed".into());
+                    // Wait for a configuration change instead of respawning on each poll.
+                    while state.changed().await.is_ok() {
+                        let next = state.borrow();
+                        if next.tray != initial.tray || next.keys != initial.keys {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            tx,
+            actions,
+            rx,
+            tray_status: String::new(),
+            key_status: String::new(),
+        }
+    }
+}
+
+async fn serve(
+    first: &Snapshot,
+    state: &mut watch::Receiver<Snapshot>,
+    report: &impl Fn(String),
+) -> std::io::Result<()> {
+    let mut child = tokio::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--desktop-bridge",
+            if first.tray { "tray" } else { "off" },
+            &first.keys,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut menu = first.menu.clone();
+    loop {
+        if !menu.is_empty() {
+            menu.push('\n');
+            input.write_all(menu.as_bytes()).await?;
+            menu.clear();
+        }
+        tokio::select! {
+            result=state.changed()=>{
+                if result.is_err() {break;}
+                let next=state.borrow_and_update();
+                if next.tray!=first.tray || next.keys!=first.keys {break;}
+                menu.clone_from(&next.menu);
+            }
+            line=lines.next_line()=>match line? {
+                Some(msg)=>report(msg),
+                None=>return Err(std::io::Error::other("Desktop bridge stopped")),
+            }
+        }
+    }
+    drop(input);
+    if tokio::time::timeout(Duration::from_secs(1), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+    Ok(())
+}
+
+impl App {
+    pub(crate) fn desktop_update(&mut self, ctx: &egui::Context) {
+        let Some(bridge) = &self.bridge else { return };
+        let messages: Vec<_> = bridge.rx.try_iter().collect();
+        for message in messages {
+            self.desktop_action(ctx, &message);
+        }
+        let next = Snapshot::from_app(self);
+        if let Some(bridge) = &self.bridge {
+            bridge.tx.send_if_modified(|old| {
+                if next == *old {
+                    false
+                } else {
+                    *old = next;
+                    true
+                }
+            });
+        }
+    }
+
+    fn desktop_action(&mut self, ctx: &egui::Context, msg: &str) {
+        if let Some(b) = &mut self.bridge {
+            if let Some(status) = msg.strip_prefix("tray ") {
+                b.tray_status = status.into();
+                return;
+            }
+            if let Some(status) = msg.strip_prefix("keys ") {
+                b.key_status = status.into();
+                return;
+            }
+            if matches!(msg, "reset" | "failed") {
+                b.tray_status = if msg == "failed" {
+                    "Unavailable".into()
+                } else {
+                    "Starting…".into()
+                };
+                b.key_status.clone_from(&b.tray_status);
+                return;
+            }
+        }
+        let notice = msg.strip_prefix("notice/");
+        if notice.is_none() && !self.prefs.tray && !matches!(msg, "toggle" | "pin") {
+            return;
+        }
+        if !self.prefs.global_shortcuts && matches!(msg, "toggle" | "pin") {
+            return;
+        }
+        match msg {
+            "pin" => {
+                self.toggle_pin(ctx);
+                return;
+            }
+            "quiet" => {
+                self.prefs.quiet = !self.prefs.quiet;
+                return;
+            }
+            "quit" => {
+                ctx.send_viewport_cmd(Win::Close);
+                return;
+            }
+            _ => {}
+        }
+        if self.confirmation.is_some() {
+            return;
+        }
+        match msg {
+            "dashboard" => {
+                if self.mini.is_some() {
+                    self.resize(ctx);
+                }
+                self.home(None);
+            }
+            "mini" => {
+                if self.mini.is_none() {
+                    self.resize(ctx);
+                } else {
+                    self.back_to_list(ctx);
+                }
+            }
+            "toggle" => self.resize(ctx),
+            _ => {
+                let Some(target) = notice.or_else(|| msg.strip_prefix("open/")) else {
+                    return;
+                };
+                let Ok(parts) = target
+                    .split('/')
+                    .map(str::parse::<u64>)
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    return;
+                };
+                let [id, epoch, pid, started, session] = parts[..] else {
+                    return;
+                };
+                let id = id as usize;
+                let Some(server) = self
+                    .servers
+                    .get(id)
+                    .filter(|s| s.epoch == epoch && s.online() && !s.paused)
+                else {
+                    return;
+                };
+                let key = sessions::Key {
+                    host: id,
+                    pid,
+                    started,
+                    session,
+                };
+                let Some(pane) = server
+                    .panes
+                    .iter()
+                    .find(|p| sessions::Key::of(id, p) == key)
+                    .cloned()
+                else {
+                    return;
+                };
+                if notice.is_some() && self.mini.is_none() {
+                    self.open_tab(id, &pane, ctx);
+                } else {
+                    if self.mini.is_none() {
+                        self.resize(ctx);
+                    }
+                    self.open_compact(key, &pane, ctx);
+                }
+            }
+        }
+        ctx.send_viewport_cmd(Win::Minimized(false));
+        ctx.send_viewport_cmd(Win::Focus);
+    }
+
+    pub(crate) fn desktop_settings(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.heading("Desktop and shortcuts");
+        ui.checkbox(&mut self.prefs.tray, "Show system tray / menu bar");
+        if let Some(b) = &self.bridge {
+            if self.prefs.tray {
+                ui.weak(&b.tray_status);
+            }
+        }
+        ui.checkbox(
+            &mut self.prefs.global_shortcuts,
+            "Enable global Mini and Pin shortcuts",
+        );
+        if self.prefs.global_shortcuts {
+            ui.weak(format!(
+                "Ctrl+Alt+{} toggles Mini · Ctrl+Alt+{} toggles Pin",
+                self.prefs.shortcuts[0], self.prefs.shortcuts[1]
+            ));
+            if let Some(b) = &self.bridge {
+                ui.weak(&b.key_status);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in ["Mini / Expand", "Pin", "Back to list"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(("binding", i))
+                    .width(128.)
+                    .selected_text(self.shortcut(i))
+                    .show_ui(ui, |ui| {
+                        for key in 'A'..='Z' {
+                            if !self.prefs.shortcuts.contains(&key)
+                                || self.prefs.shortcuts[i] == key
+                            {
+                                ui.selectable_value(
+                                    &mut self.prefs.shortcuts[i],
+                                    key,
+                                    key.to_string(),
+                                );
+                            }
+                        }
+                    });
+            }
+            if ui.button("Reset keys").clicked() {
+                self.prefs.shortcuts = Preferences::default().shortcuts;
+            }
+        });
+        ui.checkbox(
+            &mut self.prefs.cycle_tabs,
+            "Ctrl+Tab switches to the next tab and Ctrl+Shift+Tab goes back",
+        );
+        ui.weak(format!("{0}+Shift+{1} opens the new session form. {0}+Shift+{2} detaches the current tab. Shift+Tab goes to the terminal.", mini::OPEN_MOD, self.session_key(), self.close_key()));
+        ui.weak(format!("In Mini, {}+1–9 opens a terminal. Global shortcuts also work outside MuxRoost where supported.",mini::OPEN_MOD));
+        ui.separator();
+    }
+}
+
+pub fn run_bridge() {
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    let [tray, keys] = &args[..] else { return };
+    let mut keys = keys.bytes();
+    let a = keys.next().unwrap_or_default();
+    let b = keys.next().unwrap_or_default();
+    if (a, b) != (0, 0) && !(a.is_ascii_uppercase() && b.is_ascii_uppercase() && a != b) {
+        return;
+    }
+    unsafe extern "C" {
+        fn mux_desktop(tray: i32, mini: i32, pin: i32);
+    }
+    // Only simple scalar arguments cross the FFI boundary. Native loops run
+    // on the helper process's main thread and exit on stdin EOF.
+    unsafe {
+        mux_desktop(i32::from(tray == "tray"), a.into(), b.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app_with_session() -> App {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let mut server = Server::new(Host {
+            alias: "build.invalid".into(),
+            port: None,
+            socket: None,
+            tmux_path: None,
+        });
+        server.receive(
+            vec![Pane {
+                server: 12,
+                started: 31,
+                session: 7,
+                window: 0,
+                pane: 1,
+                activity: 1,
+                attached: false,
+                command: "private-command".into(),
+                work: Default::default(),
+                event: "waiting:codex-111".into(),
+                title: "work\nquit\topen/0".into(),
+            }],
+            true,
+        );
+        app.servers.push(server);
+        app
+    }
+    #[test]
+    fn tray_distinguishes_hook_evidence_from_unconfirmed_activity() {
+        let mut app = app_with_session();
+        let snapshot = Snapshot::from_app(&app);
+        assert!(snapshot.keys.is_empty());
+        assert!(snapshot.menu.starts_with("attention\t!1\t"));
+        assert!(snapshot
+            .menu
+            .contains("open/0/0/12/31/7\tCodex waiting · workquitopen/0"));
+        assert!(!snapshot.menu.contains("private-command"));
+        assert!(!snapshot.menu.contains('\n'));
+        assert_eq!(
+            snapshot.menu.split('\t').filter(|f| *f == "quit").count(),
+            1
+        );
+        app.servers[0].muted.insert(7);
+        assert!(Snapshot::from_app(&app).menu.starts_with("idle\t0\t"));
+        let mut pane = app.servers[0].panes[0].clone();
+        pane.event.clear();
+        pane.activity += 1;
+        app.servers[0].receive(vec![pane], true);
+        assert!(Snapshot::from_app(&app)
+            .menu
+            .contains("0 working · 1 active"));
+        app.prefs.tray = false;
+        app.prefs.global_shortcuts = true;
+        app.prefs.shortcuts = ['X', 'Z', 'B'];
+        let snapshot = Snapshot::from_app(&app);
+        assert_eq!(snapshot.keys, "XZ");
+        assert!(snapshot.menu.is_empty());
+    }
+    #[test]
+    fn stale_menu_events_cannot_open_a_replacement_session() {
+        let mut app = app_with_session();
+        let ctx = egui::Context::default();
+        app.servers[0].epoch += 1;
+        app.desktop_action(&ctx, "open/0/0/12/31/7");
+        app.desktop_action(&ctx, "open/0/1/12/32/7");
+        app.desktop_action(&ctx, "open/0/1/12/31/8");
+        app.desktop_action(&ctx, "open/1/1/12/31/7");
+        app.desktop_action(&ctx, "toggle");
+        assert!(app.mini.is_none() && app.tabs.is_empty());
+        app.prefs.global_shortcuts = true;
+        app.desktop_action(&ctx, "toggle");
+        assert!(app.mini.is_some());
+        app.desktop_action(&ctx, "pin");
+        assert!(app.prefs.pinned);
+        app.desktop_action(&ctx, "dashboard");
+        assert!(app.mini.is_none() && app.workspace.primary.is_none());
+    }
+    #[test]
+    fn notification_reuses_tab_without_tray_and_ignores_stale_clicks() {
+        let mut app = app_with_session();
+        app.prefs.tray = false;
+        let ctx = egui::Context::default();
+        let key = sessions::Key::of(0, &app.servers[0].panes[0]);
+        app.tabs.insert(key, Tab::test_client(ctx.clone()));
+        for stale in [
+            "notice/0/1/12/31/7",
+            "notice/0/0/12/32/7",
+            "notice/0/0/12/31/8",
+        ] {
+            app.desktop_action(&ctx, stale);
+            assert!(app.workspace.order.is_empty());
+        }
+        app.desktop_action(&ctx, "notice/0/0/12/31/7");
+        assert_eq!(app.workspace.primary, Some(key));
+        assert!(app.mini.is_none());
+        app.resize(&ctx);
+        app.desktop_action(&ctx, "notice/0/0/12/31/7");
+        assert!(app.mini.is_some());
+        assert_eq!(app.workspace.order, vec![key]);
+    }
+
+    #[test]
+    fn tray_selects_the_existing_compact_terminal() {
+        let mut app = app_with_session();
+        let ctx = egui::Context::default();
+        let key = sessions::Key::of(0, &app.servers[0].panes[0]);
+        app.tabs.insert(key, Tab::test_client(ctx.clone()));
+        app.desktop_action(&ctx, "open/0/0/12/31/7");
+        assert!(app.mini.is_some());
+        assert_eq!(app.workspace.order, vec![key]);
+        assert_eq!(app.tabs.len(), 1);
+    }
+}

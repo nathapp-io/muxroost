@@ -30,9 +30,10 @@ pub(crate) struct Row {
 
 pub(crate) fn priority(state: &str) -> u8 {
     match state {
-        "error" => 5,
-        "waiting" => 4,
-        "working" => 3,
+        "error" => 6,
+        "waiting" => 5,
+        "working" => 4,
+        "background" => 3,
         "done" => 2,
         "idle" => 1,
         _ => 0,
@@ -103,6 +104,21 @@ pub(crate) fn rows(host: usize, server: &Server, query: &str) -> Vec<Row> {
     rows
 }
 
+pub(crate) fn work_counts(rows: &[Row]) -> crate::remote::Work {
+    let mut total = crate::remote::Work::default();
+    let mut seen = HashSet::new();
+    for row in rows {
+        for pane in &row.panes {
+            if pane.work != Default::default()
+                && seen.insert((row.key.host, pane.server, pane.started, pane.pane))
+            {
+                total.add(pane.work);
+            }
+        }
+    }
+    total
+}
+
 pub(crate) fn unique_panes(rows: &[Row]) -> usize {
     rows.iter()
         .flat_map(|row| {
@@ -170,8 +186,43 @@ mod tests {
             attached: false,
             title: "API".into(),
             command: "bash".into(),
+            work: Default::default(),
             event: "waiting:a".into(),
         }
+    }
+
+    #[test]
+    fn elapsed_tracks_continuous_session_state() {
+        let mut s = server("timers");
+        let mut p = pane();
+        let key = Key::of(0, &p);
+        s.receive(vec![p.clone()], true);
+        let earlier = std::time::Instant::now() - std::time::Duration::from_secs(30);
+        s.timers.get_mut(&key).unwrap().1 = earlier;
+        p.activity += 1;
+        s.receive(vec![p.clone()], true);
+        assert_eq!(s.timers[&key].1, earlier);
+        p.event = "working:b".into();
+        s.receive(vec![p.clone()], true);
+        assert!(s.timers[&key].1 > earlier);
+        p.started += 1;
+        s.receive(vec![p], true);
+        assert!(!s.timers.contains_key(&key));
+        s.receive(vec![], true);
+        assert!(s.timers.is_empty());
+    }
+
+    #[test]
+    fn linked_panes_contribute_background_counts_once() {
+        let mut s = server("linked");
+        let mut p = pane();
+        p.event = "background:nax-auto".into();
+        p.work.agents = 2;
+        p.work.shells = 1;
+        s.receive(vec![p.clone(), Pane { session: 2, ..p }], true);
+        let sessions = rows(0, &s, "");
+        assert!(sessions.iter().all(|row| row.state == "background"));
+        assert_eq!(work_counts(&sessions).label(), "2 subagents · 1 shell");
     }
 
     #[test]

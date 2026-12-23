@@ -49,6 +49,16 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.config/muxroost/v1/status.py\" codex idle </dev/null || true"
+          }
+        ]
+      }
     ]
   }
 }
