@@ -58,7 +58,7 @@ impl Snapshot {
         } else {
             "Turn on quiet mode"
         };
-        view.menu = format!("{icon}\t{badge}\t-\t{} sessions · {working} working · {active} active · {background} background · {needs} alerts\tmini\tOpen Mini\tdashboard\tDashboard",rows.len());
+        view.menu = format!("{icon}\t{badge}\t-\t{} sessions · {working} working · {active} active · {background} background · {needs} alerts\tmini\tOpen Mini\tdashboard\tDashboard\trecover\tRecover window",rows.len());
         for row in rows.iter().take(30) {
             let k = row.key;
             let s = &app.servers[k.host];
@@ -250,6 +250,23 @@ impl App {
             }
             _ => {}
         }
+        // Recovery only changes geometry, even if a confirmation is blocking navigation.
+        if msg == "recover" {
+            self.recover_window(ctx, None);
+            return;
+        }
+        if let Some(area) = msg.strip_prefix("recover/") {
+            if let Ok(parts) = area
+                .split('/')
+                .map(str::parse::<i32>)
+                .collect::<Result<Vec<_>, _>>()
+            {
+                if let [x, y, w, h] = parts[..] {
+                    self.recover_window(ctx, Some([x, y, w, h]));
+                }
+            }
+            return;
+        }
         if self.confirmation.is_some() {
             return;
         }
@@ -267,7 +284,14 @@ impl App {
                     self.back_to_list(ctx);
                 }
             }
-            "toggle" => self.resize(ctx),
+            "toggle" => {
+                self.resize(ctx);
+                // A global shortcut may be used while typing in another application.
+                if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                    ctx.send_viewport_cmd(Win::Minimized(false));
+                }
+                return;
+            }
             _ => {
                 let Some(target) = notice.or_else(|| msg.strip_prefix("open/")) else {
                     return;
@@ -426,6 +450,71 @@ mod tests {
         app.servers.push(server);
         app
     }
+    #[test]
+    fn global_shortcuts_leave_keyboard_focus_with_the_other_application() {
+        let mut app = app_with_session();
+        app.prefs.global_shortcuts = true;
+        let ctx = egui::Context::default();
+        for msg in ["toggle", "pin", "toggle", "pin", "keys Ready", "tray Ready"] {
+            let output = ctx.run(
+                egui::RawInput {
+                    focused: false,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.desktop_action(ctx, msg);
+                },
+            );
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(
+                !commands
+                    .iter()
+                    .any(|c| matches!(c, Win::Focus | Win::Minimized(false))),
+                "{msg}: {commands:?}"
+            );
+            if msg == "pin" {
+                let expected = if app.prefs.pinned {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                assert!(commands.contains(&Win::WindowLevel(expected)));
+            }
+        }
+        assert!(app.mini.is_none() && !app.prefs.pinned);
+    }
+
+    #[test]
+    fn tray_recovers_offscreen_window_on_primary_without_losing_confirmation() {
+        let mut app = app_with_session();
+        assert!(Snapshot::from_app(&app)
+            .menu
+            .contains("\trecover\tRecover window"));
+        let key = sessions::Key::of(0, &app.servers[0].panes[0]);
+        app.confirmation = Some(lifecycle::Confirmation { key, epoch: 0 });
+        app.mini_position = Some((egui::pos2(2600., 40.), egui::vec2(1920., 1080.)));
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let view = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        view.minimized = Some(true);
+        view.fullscreen = Some(true);
+        let output = ctx.run(input, |ctx| {
+            app.desktop_action(ctx, "recover/-800/30/800/570")
+        });
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&Win::Minimized(false)));
+        assert!(commands.contains(&Win::Fullscreen(false)));
+        assert!(commands.contains(&Win::Focus));
+        assert!(commands.iter().any(
+            |c| matches!(c, Win::OuterPosition(p) if (-800.0..0.).contains(&p.x) && p.y >= 30.)
+        ));
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, Win::InnerSize(s) if s.x <= 800. && s.y <= 570.)));
+        assert!(app.mini_position.is_none());
+        assert_eq!(app.confirmation.unwrap().key, key);
+    }
+
     #[test]
     fn tray_distinguishes_hook_evidence_from_unconfirmed_activity() {
         let mut app = app_with_session();
