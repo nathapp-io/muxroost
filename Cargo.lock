@@ -1372,6 +1372,7 @@ dependencies = [
  "pkg-config",
  "portable-pty",
  "serde",
+ "shlex",
  "tokio",
  "toml",
  "unicode-width 0.2.3",

@@ -467,18 +467,20 @@ impl Host {
                 cmd
             } else {
                 let mut cmd = Command::new(executable);
-                cmd.args(self.ssh_port_args()).args([
-                    "-T",
-                    "-oRemoteCommand=none",
-                    "-oBatchMode=yes",
-                    "-oStrictHostKeyChecking=yes",
-                    "-oConnectTimeout=5",
-                    "-oClearAllForwardings=yes",
-                    "-oForwardAgent=no",
-                    "--",
-                    &self.alias,
-                    script,
-                ]);
+                cmd.env("SSH_ASKPASS_REQUIRE", "never")
+                    .args(self.ssh_port_args())
+                    .args([
+                        "-T",
+                        "-oRemoteCommand=none",
+                        "-oBatchMode=yes",
+                        "-oStrictHostKeyChecking=yes",
+                        "-oConnectTimeout=5",
+                        "-oClearAllForwardings=yes",
+                        "-oForwardAgent=no",
+                        "--",
+                        &self.alias,
+                        script,
+                    ]);
                 cmd
             };
             let mut child = cmd
@@ -713,6 +715,48 @@ mod tests {
             .ends_with("tmux -L work attach-session -t '$2'"));
         assert!(parse("123 $2; @1 %3 shell").is_none());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires the private OpenSSH fixture from tests/ssh-probe.sh"]
+async fn openssh_recovery() {
+    let dir = std::env::var("MUXROOST_SSH_FIXTURE").unwrap();
+    let probe = |alias: &str| {
+        let host = Host {
+            alias: alias.into(),
+            port: None,
+            socket: None,
+            tmux_path: None,
+        };
+        let executable = format!("{dir}/probe");
+        async move {
+            host.execute_raw(&executable, &inventory_script(&host.base()))
+                .await
+        }
+    };
+    let offline = std::path::Path::new(&dir).join("offline");
+    std::fs::write(&offline, "").unwrap();
+    let (outage, changed, unknown, denied, healthy) = tokio::join!(
+        probe("fixture"),
+        probe("changed"),
+        probe("unknown"),
+        probe("denied"),
+        probe("healthy")
+    );
+    assert_eq!(parse_sample(healthy.unwrap().trim()).unwrap().pane, 3);
+    for (result, expected) in [
+        (outage, "SSH connection failed"),
+        (changed, "SSH host key unverified"),
+        (unknown, "SSH host key unverified"),
+        (denied, "SSH authentication failed"),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!(error.lines().next(), Some(expected), "{error}");
+    }
+    std::fs::remove_file(offline).unwrap();
+    let rows = probe("fixture").await.unwrap();
+    assert_eq!(parse_sample(rows.trim()).unwrap().pane, 3);
 }
 
 #[cfg(test)]
