@@ -2,6 +2,8 @@
 
 ## 0.4.0-preview.2 (unreleased)
 
+- Keep mutes and stars across temporary poll failures, separate agent transitions and prevent suppressed alerts from hiding turn endings.
+- Keep spaces in command names from shifting command text into notification titles.
 - Add Copy attach to the preview, report external launcher failures and discard pending input after a terminal disconnect.
 - Honor editor cursor mode and bracketed paste, and copy wide characters from either selected cell.
 - Verify the selected pane before previewing it, keep the latest output within 100 lines and 64 KiB, and check detached creation replies before reporting success.

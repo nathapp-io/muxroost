@@ -2490,6 +2490,33 @@ mod tests {
     }
 
     #[test]
+    fn mute_survives_poll_failure_only_for_the_original_tmux_server() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), false);
+        let mut p = fixture_pane();
+        inventory(&mut app, vec![p.clone()]);
+        app.servers[0].muted.insert(p.session);
+        for restart in [false, true] {
+            app.tx
+                .send(Reply {
+                    id: 0,
+                    generation: app.servers[0].generation,
+                    rows: Err("SSH timed out".into()),
+                    message: None,
+                    created: None,
+                })
+                .unwrap();
+            app.sync(&egui::Context::default());
+            assert!(app.servers[0].panes.is_empty());
+            if restart {
+                p.started += 1;
+            }
+            inventory(&mut app, vec![p.clone()]);
+            assert_eq!(app.servers[0].muted.contains(&p.session), !restart);
+        }
+    }
+
+    #[test]
     fn disconnected_preview_rejects_a_cloned_row_and_a_stale_watch() {
         let mut app = App::empty(Preferences::default(), vec![], String::new());
         app.add(fixture_host(), false);

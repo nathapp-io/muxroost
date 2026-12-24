@@ -56,32 +56,57 @@ impl Alert {
     }
 }
 
+struct Sample {
+    event: String,
+    source: Option<&'static str>,
+}
+
 #[derive(Default)]
 pub struct Alerts {
-    seen: HashMap<(u64, u64, u64), String>,
+    seen: HashMap<(u64, u64, u64), Sample>,
     last: Option<(Instant, Notice)>,
     last_finished: Option<Instant>,
     pub policy: Policy,
 }
 
 impl Alerts {
+    pub(crate) fn reset_baseline(&mut self) {
+        self.seen.clear();
+    }
+
+    fn cooling_down(&self, notice: Notice, now: Instant) -> bool {
+        let cooldown = Duration::from_secs(self.policy.cooldown.clamp(1, 300));
+        match notice {
+            Notice::Finished => self
+                .last_finished
+                .is_some_and(|t| now.duration_since(t) < cooldown),
+            _ => self
+                .last
+                .is_some_and(|(t, last)| last >= notice && now.duration_since(t) < cooldown),
+        }
+    }
+
     pub fn update(&mut self, panes: &[Pane], muted: &HashSet<u64>, quiet: bool) -> Option<Alert> {
+        let now = Instant::now();
         let mut selected: Option<(Notice, &Pane)> = None;
         let mut current = HashMap::new();
         for pane in panes {
             let id = (pane.server, pane.started, pane.pane);
             current.insert(
                 id,
-                if pane.state().is_empty() {
-                    String::new()
-                } else {
-                    pane.event.clone()
+                Sample {
+                    event: if pane.state().is_empty() {
+                        String::new()
+                    } else {
+                        pane.event.clone()
+                    },
+                    source: pane.source(),
                 },
             );
             let Some(previous) = self.seen.get(&id) else {
                 continue;
             };
-            if muted.contains(&pane.session) || previous == &pane.event {
+            if muted.contains(&pane.session) || previous.event == pane.event {
                 continue;
             }
             let next = match pane.state() {
@@ -91,7 +116,7 @@ impl Alerts {
                 "" if self.policy.finished
                     && pane.event.is_empty()
                     && matches!(
-                        previous.as_str(),
+                        previous.event.as_str(),
                         "working:nax-run-auto" | "waiting:nax-run-auto"
                     )
                     && matches!(
@@ -104,16 +129,18 @@ impl Alerts {
                 "done" if self.policy.finished => Notice::Finished,
                 "idle"
                     if self.policy.finished
-                        && (previous.starts_with("working:")
-                            || previous.starts_with("background:")
-                            || previous.starts_with("waiting:")
-                            || previous.starts_with("error:")) =>
+                        && previous.source == pane.source()
+                        && (previous.event.starts_with("working:")
+                            || previous.event.starts_with("background:")
+                            || previous.event.starts_with("waiting:")
+                            || previous.event.starts_with("error:")) =>
                 {
                     Notice::Finished
                 }
                 _ => continue,
             };
-            if selected.is_none_or(|(kind, _)| next > kind) {
+            // A suppressed error must not consume an eligible turn ending.
+            if !self.cooling_down(next, now) && selected.is_none_or(|(kind, _)| next > kind) {
                 selected = Some((next, pane));
             }
         }
@@ -123,22 +150,10 @@ impl Alerts {
         if quiet {
             return None;
         }
-        let cooldown = Duration::from_secs(self.policy.cooldown.clamp(1, 300));
-        // A turn ending must neither hide the next alert nor be lost just
-        // because an input request or error was reported moments earlier.
         if notice == Notice::Finished {
-            if self.last_finished.is_some_and(|t| t.elapsed() < cooldown) {
-                return None;
-            }
-            self.last_finished = Some(Instant::now());
+            self.last_finished = Some(now);
         } else {
-            if self
-                .last
-                .is_some_and(|(t, last)| last >= notice && t.elapsed() < cooldown)
-            {
-                return None;
-            }
-            self.last = Some((Instant::now(), notice));
+            self.last = Some((now, notice));
         }
         let agent = if pane.event.is_empty() {
             // The only notification on return to a shell is a completed nax run.
@@ -275,6 +290,113 @@ mod tests {
             target: (9, 1, 1),
             session: "test".into(),
         })
+    }
+
+    #[test]
+    fn hook_turns_use_numeric_targets_and_never_include_command_or_event_text() {
+        for (source, label) in [
+            ("codex", "Codex"),
+            ("claude", "Claude Code"),
+            ("opencode", "OpenCode"),
+        ] {
+            let mut alerts = Alerts::default();
+            alerts.policy.finished = true;
+            let mut p = pane();
+            p.command = "private-command".into();
+            p.title = "demo <qa>&\n".into();
+            let mut poll = |event: &str, muted: &[u64], quiet: bool| {
+                p.event = event.to_owned();
+                alerts.update(
+                    std::slice::from_ref(&p),
+                    &muted.iter().copied().collect(),
+                    quiet,
+                )
+            };
+            assert_eq!(poll(&format!("idle:{source}-1"), &[], false), None);
+            assert_eq!(poll(&format!("working:{source}-2"), &[], false), None);
+            let waiting = format!("waiting:{source}-3");
+            let alert = poll(&waiting, &[], false).unwrap();
+            assert_eq!(
+                alert.message(),
+                format!("{label} needs your input · demo ‹qa›＆")
+            );
+            assert_eq!(alert.action(2, 5), "notice/2/5/9/1/1");
+            assert_eq!(poll(&waiting, &[], false), None);
+            assert_eq!(poll(&format!("working:{source}-4"), &[], false), None);
+            let idle = format!("idle:{source}-5");
+            assert_eq!(
+                poll(&idle, &[], false).unwrap().message(),
+                format!("{label} turn ended · demo ‹qa›＆")
+            );
+            assert_eq!(poll(&idle, &[], false), None);
+            let error = format!("error:{source}-6");
+            assert_eq!(poll(&error, &[1], false), None);
+            assert_eq!(poll(&error, &[], false), None);
+            let quiet = format!("error:{source}-7");
+            assert_eq!(poll(&quiet, &[], true), None);
+            assert_eq!(poll(&quiet, &[], false), None);
+        }
+    }
+
+    #[test]
+    fn cooled_error_cannot_hide_an_independent_completion() {
+        let mut alerts = Alerts::default();
+        alerts.policy.finished = true;
+        let mut a = pane();
+        let mut b = Pane {
+            pane: 2,
+            session: 2,
+            event: "working:claude-1".into(),
+            ..pane()
+        };
+        let mut poll =
+            |a: &Pane, b: &Pane| alerts.update(&[a.clone(), b.clone()], &HashSet::new(), false);
+        assert_eq!(poll(&a, &b), None);
+        a.event = "error:codex-1".into();
+        assert_eq!(poll(&a, &b), expected(Notice::Error));
+        a.event = "error:codex-2".into();
+        b.event = "idle:claude-2".into();
+        let ended = poll(&a, &b).unwrap();
+        assert_eq!(ended.message(), "Claude Code turn ended · test");
+        assert_eq!(ended.target, (9, 1, 2));
+        assert_eq!(poll(&a, &b), None);
+    }
+
+    #[test]
+    fn an_agent_switch_does_not_end_the_new_agents_turn() {
+        let mut alerts = Alerts::default();
+        alerts.policy.finished = true;
+        let mut p = pane();
+        let mut poll = |event: &str| {
+            p.event = event.into();
+            alerts.update(std::slice::from_ref(&p), &HashSet::new(), false)
+        };
+        assert_eq!(poll("working:claude-1"), None);
+        assert_eq!(poll("idle:codex-2"), None);
+        assert_eq!(poll("working:codex-auto"), None);
+        assert_eq!(poll("idle:codex-3"), expected(Notice::Finished));
+    }
+
+    #[test]
+    fn linked_attention_targets_an_unmuted_session_only_once() {
+        let mut alerts = Alerts::default();
+        let mut rows = [
+            pane(),
+            Pane {
+                session: 2,
+                ..pane()
+            },
+        ];
+        let muted = HashSet::from([1]);
+        assert_eq!(alerts.update(&rows, &muted, false), None);
+        for p in &mut rows {
+            p.event = "waiting:opencode-33".into();
+        }
+        let alert = alerts.update(&rows, &muted, false).unwrap();
+        assert_eq!(alert.target, (9, 1, 2));
+        alerts.last = None;
+        rows.reverse();
+        assert_eq!(alerts.update(&rows, &HashSet::new(), false), None);
     }
 
     #[test]

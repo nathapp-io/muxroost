@@ -17,7 +17,7 @@ fixture() {
             dead=0
             if [ "$id" = 8 ]; then event=idle:claude-123; fi
             if [ "$id" = 15 ]; then dead=1; fi
-            printf '/dev/pts/%s|%s|%%%s|%s|%s|321 $0 @1 %%%s 10 20 0 %s %s dev|test\n' "$id" "$dead" "$id" "$cmd" "$event" "$id" "$event" "$cmd"
+            printf '/dev/pts/%s|%s|%%%s|%s|%s|321 $0 @1 %%%s 10 20 0\t%s\t%s\tdev|test\n' "$id" "$dead" "$id" "$cmd" "$event" "$id" "$event" "$cmd"
         done
         return
     fi

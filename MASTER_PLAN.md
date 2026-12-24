@@ -38,6 +38,12 @@ The Linux Xvfb test in `tests/terminal.sh` attaches xterm and an embedded PTY to
 
 For [#7](https://github.com/nathapp-io/muxroost/issues/7) and [#8](https://github.com/nathapp-io/muxroost/issues/8), verify Terminal.app permission prompts and handoff on macOS. Exercise real editors, shared SSH connections, network loss during typing and remote job survival on both desktops.
 
+## P4 alert acceptance
+
+Run `node tests/agent-events.mjs` to exercise the Codex and Claude Code example hooks and OpenCode plugin with the shipped Python helper, a temporary home and an isolated tmux pane. Rust tests cover notification bodies and numeric click targets, linked panes, mute and quiet behavior, agent changes, recovery after poll failures and independent cooldowns.
+
+For [#9](https://github.com/nathapp-io/muxroost/issues/9), check real turns with installed versions and existing hooks on both platforms. Verify prompts, errors, completion, muted sessions and notification clicks. Record agent and desktop versions without including private terminal output.
+
 ## 0.4.0 background monitoring
 
 Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.
