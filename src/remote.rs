@@ -342,7 +342,12 @@ impl Host {
             self.base(), p.session, p.server, p.started, p.session)
     }
 
-    pub(crate) async fn create_session(&self, name: Option<&str>) -> Result<String, String> {
+    pub(crate) async fn create_session(
+        &self,
+        host_id: usize,
+        name: Option<&str>,
+        expected: Option<(u64, u64)>,
+    ) -> Result<crate::sessions::Key, String> {
         let mut op = String::from("new-session -d -P -F '#{pid}:#{start_time}:#{session_id}'");
         if let Some(name) = name {
             if !valid(name) || name.contains('.') {
@@ -351,20 +356,37 @@ impl Host {
             op.push_str(" -s ");
             op.push_str(name);
         }
-        self.run(&op).await
+        // Only an explicitly empty socket may bootstrap a server. Never
+        // fall back to an unguarded write after a restart or lost reply.
+        if let Some((pid, started)) = expected {
+            op =
+                format!(r#"if-shell -F '#{{==:#{{pid}}:#{{start_time}},{pid}:{started}}}' "{op}""#);
+        }
+        let reply = self.run(&op).await?;
+        let key = crate::lifecycle::created_key(host_id, &reply)
+            .ok_or("Missing session creation acknowledgement")?;
+        if expected.is_some_and(|server| server != (key.pid, key.started)) {
+            return Err("Unexpected tmux server in creation reply".into());
+        }
+        Ok(key)
     }
 
     pub async fn window(&self, p: &Pane) -> Result<String, String> {
-        self.execute_raw(
-            "ssh",
-            &format!(
-                "{} && {} new-window -d -t '${}:'",
-                self.guard(p),
-                self.base(),
-                p.session
-            ),
-        )
-        .await
+        // Let tmux check and enqueue the write on one connection. A separate
+        // display-message followed by new-window could cross a server restart.
+        let op = format!(
+            r#"if-shell -F -t '${id}:' '#{{==:#{{pid}}:#{{start_time}}:#{{session_id}},{pid}:{started}:${id}}}' "new-window -d -P -F '#{{window_id}}' -t '\${id}:'""#,
+            id = p.session,
+            pid = p.server,
+            started = p.started,
+        );
+        let reply = self.run(&op).await?;
+        reply
+            .trim()
+            .strip_prefix('@')
+            .and_then(|id| id.parse::<u64>().ok())
+            .ok_or("Missing window creation acknowledgement")?;
+        Ok(reply)
     }
 
     pub async fn kill_session(&self, p: &Pane) -> Result<String, String> {
@@ -402,23 +424,29 @@ impl Host {
     }
 
     pub async fn preview(&self, p: &Pane) -> Result<String, String> {
-        let output = self
-            .execute_raw(
-                "ssh",
-                &format!(
-                    "{} && {} capture-pane -p -t %{} -S -100",
-                    self.guard(p),
-                    self.base(),
-                    p.pane
-                ),
-            )
-            .await?;
+        // A pane can survive in a different session after its window is unlinked.
+        // Resolve its entire path and check every ID on the capturing server.
+        let op = format!(
+            "if-shell -F -t '${session}:@{window}.%{pane}' '#{{==:#{{pid}}:#{{start_time}}:#{{session_id}}:#{{window_id}}:#{{pane_id}},{pid}:{started}:${session}:@{window}:%{pane}}}' 'capture-pane -p -t %{pane} -S -100' | tail -c 65536",
+            session = p.session, window = p.window, pane = p.pane, pid = p.server, started = p.started,
+        );
+        let output = self.run(&op).await?;
+        // A valid blank pane still emits newlines. The false branch emits nothing.
+        if output.is_empty() {
+            return Err("Pane changed or unavailable. Refresh the session list.".into());
+        }
         let lines: Vec<_> = output.trim_end_matches(['\r', '\n']).lines().collect();
-        Ok(lines[lines.len().saturating_sub(100)..]
+        let preview: String = lines[lines.len().saturating_sub(100)..]
             .join("\n")
             .chars()
             .filter(|c| !c.is_control() || *c == '\n')
-            .collect())
+            .collect();
+        // Lossy decoding of a split UTF-8 sequence can add replacement bytes.
+        let mut start = preview.len().saturating_sub(65536);
+        while !preview.is_char_boundary(start) {
+            start += 1;
+        }
+        Ok(preview[start..].to_owned())
     }
 
     pub fn base(&self) -> String {
@@ -623,6 +651,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn selected_preview_is_bounded_and_missing_replies_fail_closed() {
+        let host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: None,
+            tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
+        };
+        let mut pane = parse("321 $0 @1 %3 10 20 0  bash test").unwrap();
+        let short = host.preview(&pane).await.unwrap();
+        assert_eq!(short.lines().count(), 100);
+        assert!(short.ends_with("last line"));
+        pane.pane = 4;
+        let long = host.preview(&pane).await.unwrap();
+        assert!(long.len() <= 65536 && long.ends_with(" final"));
+        pane.window = 2;
+        assert!(host.preview(&pane).await.is_err());
+        assert!(host.window(&pane).await.is_err());
+        assert!(host.create_session(0, None, Some((321, 10))).await.is_err());
+    }
+
+    #[tokio::test]
     async fn history_reads_only_the_current_session_and_bounds_the_snapshot() {
         let host = Host {
             alias: ":local".into(),
@@ -817,7 +866,37 @@ async fn disposable_local_server() {
     let mut pane = host.list().await.unwrap().remove(0);
     assert_eq!(pane.title, "service one");
     assert!(!pane.attached);
+    // Keep a control-mode client attached while creating detached work.
+    let mut client = Command::new("tmux")
+        .env_remove("TMUX")
+        .args([
+            "-L",
+            host.socket.as_deref().unwrap(),
+            "-C",
+            "attach-session",
+            "-t",
+            "$0",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let active = "list-clients -F '#{session_id}:#{window_id}:#{pane_id}'";
+    let initial = timeout(Duration::from_secs(5), async {
+        loop {
+            let current = host.run(active).await.unwrap();
+            if !current.trim().is_empty() {
+                break current;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(initial.trim(), "$0:@0:%0");
     host.window(&pane).await.unwrap();
+    assert_eq!(host.run(active).await.unwrap(), initial);
     for _ in 0..28 {
         host.window(&pane).await.unwrap();
     }
@@ -826,12 +905,57 @@ async fn disposable_local_server() {
     assert!(host.preview(&pane).await.unwrap().contains("sample"));
     let history = host.history(&pane).await.unwrap();
     assert!(!history.is_empty());
-    host.run("new-session -d -s other").await.unwrap();
+    let identity = (pane.server, pane.started);
+    let other = host
+        .create_session(0, Some("other"), Some(identity))
+        .await
+        .unwrap();
+    assert_eq!(host.run(active).await.unwrap(), initial);
+    drop(client.stdin.take());
+    timeout(Duration::from_secs(5), client.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(host
+        .list()
+        .await
+        .unwrap()
+        .iter()
+        .any(|p| p.session == other.session && !p.attached));
+    assert!(host
+        .create_session(0, Some("stale"), Some((pane.server, pane.started + 1)))
+        .await
+        .is_err());
     host.run("link-window -s 'service one:0' -t other:1")
         .await
         .unwrap();
     let linked = host.list().await.unwrap();
     assert_eq!(linked.iter().filter(|p| p.pane == pane.pane).count(), 2);
+    let shared = linked
+        .iter()
+        .find(|p| p.session == other.session && p.pane == pane.pane)
+        .unwrap();
+    assert!(host.preview(shared).await.unwrap().contains("sample"));
+    host.run("unlink-window -t other:1").await.unwrap();
+    assert!(host.preview(shared).await.is_err());
+    assert!(host.preview(&pane).await.unwrap().contains("sample"));
+    host.run("link-window -s 'service one:0' -t other:1")
+        .await
+        .unwrap();
+
+    let second = Host {
+        socket: Some(format!("fixture-second-{}", std::process::id())),
+        ..host.clone()
+    };
+    let duplicate = second.create_session(1, Some("other"), None).await.unwrap();
+    let separate = second.list().await.unwrap().remove(0);
+    assert_eq!(separate.title, "other");
+    assert_eq!(crate::sessions::Key::of(1, &separate), duplicate);
+    assert!(second.preview(&pane).await.is_err());
+    assert!(second.window(&pane).await.is_err());
+    assert_eq!(second.list().await.unwrap().len(), 1);
+    second.run("kill-server").await.unwrap();
+
     pane.started += 1;
     assert!(host.window(&pane).await.is_err());
     assert!(host.preview(&pane).await.is_err());
