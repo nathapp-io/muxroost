@@ -32,6 +32,12 @@ For [#4](https://github.com/nathapp-io/muxroost/issues/4), verify two real SSH d
 
 The disposable tmux test in `scripts/verify.sh` covers identical session names on two sockets, linked and unlinked panes, a 30-pane inventory, stale server IDs and creation while a control-mode client is attached. Local fixtures bound previews to 100 lines and 64 KiB and simulate a committed session with a missing acknowledgement. Confirm the same cases across two real SSH hosts with server restart and connection loss before closing [#5](https://github.com/nathapp-io/muxroost/issues/5) and [#6](https://github.com/nathapp-io/muxroost/issues/6).
 
+## P3 terminal acceptance
+
+The Linux Xvfb test in `tests/terminal.sh` attaches xterm and an embedded PTY to a disposable session. It checks the external client after the launcher exits and the pane process after detach. The private OpenSSH test interrupts a client with partial input and a paste pending review, then checks a fresh connection. Rust tests exercise resize, focus, wide selections, bracketed paste, editor keys and the Linux and macOS launch arguments.
+
+For [#7](https://github.com/nathapp-io/muxroost/issues/7) and [#8](https://github.com/nathapp-io/muxroost/issues/8), verify Terminal.app permission prompts and handoff on macOS. Exercise real editors, shared SSH connections, network loss during typing and remote job survival on both desktops.
+
 ## 0.4.0 background monitoring
 
 Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.

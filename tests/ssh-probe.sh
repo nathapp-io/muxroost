@@ -17,7 +17,7 @@ AuthenticationMethods publickey
 DisableForwarding yes
 PermitUserRC no
 PermitTTY no
-ForceCommand echo '|321 \$0 @1 %3 10 20 0  bash fixture'
+ForceCommand $dir/session
 CONFIG
 printf 'fixture,denied,healthy %s\nchanged %s\n' "$(cat "$dir/host.pub")" "$(cat "$dir/other.pub")" > "$dir/known"
 cp "$dir/known" "$dir/before"
@@ -44,6 +44,16 @@ cat > "$dir/probe" <<SCRIPT
 test "\$SSH_ASKPASS_REQUIRE" = never || exit 2
 exec /usr/bin/ssh -F "$dir/config" "\$@"
 SCRIPT
-chmod 700 "$dir/probe" "$dir/transport"
+cat > "$dir/session" <<'SCRIPT'
+#!/bin/sh
+if [ "$SSH_ORIGINAL_COMMAND" = muxroost-input ]; then
+    echo ready
+    while IFS= read -r line; do printf 'received:%s\n' "$line"; done
+else
+    echo '|321 $0 @1 %3 10 20 0  bash fixture'
+fi
+SCRIPT
+chmod 700 "$dir/session" "$dir/probe" "$dir/transport"
 MUXROOST_SSH_FIXTURE="$dir" cargo test --locked --bin muxroost remote::openssh_recovery -- --ignored --exact
+MUXROOST_SSH_FIXTURE="$dir" cargo test --locked --bin muxroost terminal::tests::interrupted_ssh_discards_input_before_reattach -- --ignored --exact
 cmp "$dir/known" "$dir/before"
