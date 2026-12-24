@@ -22,6 +22,12 @@ Headless tests cover global shortcuts without focus requests, display shrink aft
 - [#2](https://github.com/nathapp-io/muxroost/issues/2) — On X11, Wayland and macOS Spaces, type in Chrome across several polls and toggle Mini and Pin. Verify the text and active window. Check playback, video controls, fullscreen and picture-in-picture. Record whether Mini stays visible and whether the tray fallback works.
 - [#3](https://github.com/nathapp-io/muxroost/issues/3) — Drag the Mini count to a secondary monitor. Minimize, unplug the display and restore from the tray or Dock. Try Recover window, expand and relaunch. Check mixed scaling, equal-size monitors and a monitor left of the primary. Confirm the title bar is reachable and attached sessions survive.
 
+## P1 SSH acceptance
+
+Run `sh tests/ssh-probe.sh` on Linux with the OpenSSH client and server installed. It uses disposable keys and one-shot sshd processes over pipes. Checks cover unknown and changed keys, denied login, concurrent healthy and offline hosts, and recovery against a fixed inventory. Rust tests cover quoted aliases, retry delays, paused connections and simulated suspend.
+
+For [#4](https://github.com/nathapp-io/muxroost/issues/4), verify two real SSH destinations on Linux and macOS. Interrupt one route, then suspend and restore the desktop. Record retry timing, unaffected host behavior, any prompts and tmux job survival. Confirm a manually disconnected host remains disconnected and no input is replayed.
+
 ## 0.4.0 background monitoring
 
 Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.
