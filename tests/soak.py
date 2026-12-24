@@ -92,6 +92,10 @@ fi
                 rss, cpu = sample(app.pid)
                 elapsed = time.monotonic() - start
                 if counts.stat().st_mtime_ns == last_poll:
+                    print(f"Inventory stalled after {elapsed:.2f}s, CPU seconds {cpu-baseline:.2f}, RSS {rss} KiB", flush=True)
+                    if args.x11:
+                        subprocess.run(["wmctrl", "-lp"])
+                        subprocess.run(["ps", "-p", str(app.pid), "-o", "stat,wchan,etime"])
                     raise RuntimeError("Inventory polling stalled")
                 last_poll = counts.stat().st_mtime_ns
                 queries = counts.read_text().split()
