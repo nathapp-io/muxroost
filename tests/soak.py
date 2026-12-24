@@ -47,7 +47,7 @@ def run(args, root):
     wrapper = root / "tmux"
     wrapper.write_text(f"""#!/bin/sh
 set -eu
-if [ "$1" = list-panes ]; then
+if [ "$1" = -u ] && [ "$2" = list-panes ]; then
     tmux -S {root}/socket "$@" > {root}/rows
     wc -l < {root}/rows >> {root}/counts
     cat {root}/rows
@@ -66,6 +66,12 @@ fi
         for _ in range(29):
             mux("new-window", "-d", "-t", "soak", job)
         before = jobs()
+        probe = ["list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"]
+        for flags in ([], ["-u"]):
+            tabs = mux(*flags, *probe).count("\t")
+            print(f"C locale inventory delimiters with {flags or 'default'}: {tabs}", flush=True)
+            if flags and tabs != 30:
+                raise RuntimeError("tmux lost inventory field separators")
         start = time.monotonic()
         app = subprocess.Popen([args.binary, config], env=env)
         try:
