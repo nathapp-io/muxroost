@@ -50,7 +50,7 @@ if [ "$SSH_ORIGINAL_COMMAND" = muxroost-input ]; then
     echo ready
     while IFS= read -r line; do printf 'received:%s\n' "$line"; done
 else
-    echo '|321 $0 @1 %3 10 20 0  bash fixture'
+    echo '|321 $0 @1 %3 10 20 0		bash	fixture'
 fi
 SCRIPT
 chmod 700 "$dir/session" "$dir/probe" "$dir/transport"
