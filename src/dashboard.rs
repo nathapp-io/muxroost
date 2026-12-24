@@ -1567,6 +1567,9 @@ impl App {
                     let state=if s.status=="No server"{"No sessions"}else{&s.status};
                     ui.colored_label(tone(&s.status),state);
                     if s.busy{ui.spinner();}
+                    if let Some(retry) = s.retry_status(Instant::now()) {
+                        ui.colored_label(GOLD, retry);
+                    }
                     if let Some(at)=s.last_seen{ui.colored_label(DIM,format!("Last sync {}",age(at)));}
                 });
                 if s.creation.is_some() && !s.busy {

@@ -3,6 +3,14 @@ on:
   push:
     branches: ['**']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop verification platform
+        type: choice
+        required: true
+        default: macos
+        options: [linux, macos, both]
   workflow_call:
     inputs:
       release_tag:
@@ -18,7 +26,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["ubuntu-24.04","macos-latest"]') }}
+        # Release callers and manual runs select explicitly. Normal PRs and
+        # feature pushes use Linux. A push to main verifies both platforms.
+        os: >-
+          ${{ fromJSON(
+            inputs.platform == 'macos' && '["macos-latest"]' ||
+            inputs.platform == 'linux' && '["ubuntu-24.04"]' ||
+            (inputs.platform == 'both' || github.ref == 'refs/heads/main') && '["ubuntu-24.04","macos-latest"]' ||
+            '["ubuntu-24.04"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out the exact event commit
@@ -55,6 +71,9 @@ jobs:
         run: command -v tmux || brew install tmux
       - run: rustup default stable
       - run: MUXROOST_DISPOSABLE=1 TMUX_TMPDIR="$(mktemp -d)" cargo test --all-targets --locked
+      - name: Verify SSH recovery and host-key checks over private pipes
+        if: runner.os == 'Linux'
+        run: sh tests/ssh-probe.sh
       - run: python3 -B tests/hooks.py
       - run: node --check integrations/v1/muxroost.mjs
       - run: node tests/opencode.mjs

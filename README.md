@@ -37,6 +37,12 @@ In full and compact terminals, use the mouse wheel or trackpad over the terminal
 
 The plain-text snapshot is limited to 1,000 previous lines and 64 KiB including the visible screen. It stays in memory while you read. Fetching it does not move other tmux clients into copy mode. A full-screen application may keep its own history outside tmux. In that case use its scrolling controls.
 
+### SSH recovery
+
+Select a host to see its last sync and retry countdown. A network failure delays only that host. Retries start at six seconds and double up to one minute. Mini and minimized windows wait at least ten seconds. A successful inventory resets the delay. **Retry** checks immediately.
+
+After sleep, MuxRoost brings idle SSH polls forward if the retry clock stopped while suspended. Disconnected and paused hosts stay idle. Background inventory never replays terminal input or session creation. If automatic retries pause, check the SSH configuration, verify the fingerprint or unlock your key in a trusted terminal before selecting **Retry**.
+
 ### Saved host groups
 
 Choose **+ Add host** or select a host and click **Edit host** beside its name. Enter the SSH host, username, optional port and group. Set **Display name** to a short label such as **Build server**. You can search by name or address. Clearing the name restores the address label. The name is local to MuxRoost and leaves your SSH configuration unchanged. A blank username or port uses your SSH defaults. Type a group name or choose an existing group. Clear the group field to return a profile to **Ungrouped**.

@@ -18,7 +18,7 @@ use remote::{Config, Host, Pane};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use terminal::Tab;
 
@@ -80,6 +80,23 @@ impl Server {
     fn online(&self) -> bool {
         matches!(self.status.as_str(), "Online" | "No server")
     }
+    fn retry_status(&self, now: Instant) -> Option<String> {
+        if self.online() || self.status == "Disconnected" || self.busy {
+            return None;
+        }
+        if self.paused {
+            return Some("Automatic retries paused".into());
+        }
+        if self.failures == 0 {
+            return None;
+        }
+        if self.pending.is_some() || self.next <= now {
+            return Some("Retrying…".into());
+        }
+        let seconds = self.next.duration_since(now).as_secs_f64().ceil() as u64;
+        Some(format!("Retry in {seconds}s"))
+    }
+
     fn reconcile_creation(&mut self) {
         // Explicit user acknowledgement only. Keep all existing locks.
         if self.online() && !self.busy && !self.paused {
@@ -216,6 +233,7 @@ struct App {
     dashboard_monitor: Option<egui::Vec2>,
     mini_position: Option<(egui::Pos2, egui::Vec2)>,
     first_frame: bool,
+    last_tick: (Instant, SystemTime),
     tabs: HashMap<sessions::Key, Tab>,
     workspace: workspace::Workspace,
     terminal_layout: Option<dashboard::TerminalLayout>,
@@ -288,6 +306,7 @@ impl App {
             dashboard_monitor: None,
             mini_position: None,
             first_frame: true,
+            last_tick: (Instant::now(), SystemTime::now()),
             tabs: HashMap::new(),
             workspace: workspace::Workspace::default(),
             terminal_layout: None,
@@ -680,7 +699,30 @@ impl App {
         );
     }
 
+    // On systems where Instant stops during suspend, a long sleep can leave
+    // a full retry interval on the clock. Only bring forward idle inventory polls.
+    fn check_resume(&mut self, now: Instant, wall: SystemTime) {
+        let (previous, previous_wall) = std::mem::replace(&mut self.last_tick, (now, wall));
+        let elapsed = now.saturating_duration_since(previous);
+        let suspended = wall
+            .duration_since(previous_wall)
+            .unwrap_or_default()
+            .saturating_sub(elapsed);
+        if suspended >= Duration::from_secs(5) {
+            for server in &mut self.servers {
+                if !server.host.local()
+                    && !server.paused
+                    && !server.busy
+                    && server.pending.is_none()
+                {
+                    server.next = now;
+                }
+            }
+        }
+    }
+
     fn sync(&mut self, ctx: &egui::Context) {
+        self.check_resume(Instant::now(), SystemTime::now());
         while let Ok(r) = self.rx.try_recv() {
             let s = &mut self.servers[r.id];
             if r.generation != s.generation {
@@ -758,6 +800,7 @@ impl App {
                     s.paused = matches!(
                         reason,
                         "SSH authentication failed"
+                            | "SSH configuration error"
                             | "SSH host key unverified"
                             | "Remote tmux not found"
                             | "Unexpected inventory"
@@ -921,6 +964,125 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ssh_fixture(alias: &str) -> Server {
+        Server::new(Host {
+            alias: alias.into(),
+            socket: None,
+            port: None,
+            tmux_path: None,
+        })
+    }
+
+    #[test]
+    fn sleep_expires_only_idle_ssh_timers_without_replaying_actions() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let later = now + Duration::from_secs(55);
+        for alias in ["recover", "paused", "disconnected", "pending", ":local"] {
+            let mut server = ssh_fixture(alias);
+            server.next = later;
+            app.servers.push(server);
+        }
+        app.servers[0].failures = 5;
+        app.servers[1].paused = true;
+        app.disconnect(2);
+        app.servers[2].next = later;
+        app.servers[3].pending = Some(
+            app.runtime
+                .spawn(std::future::pending::<()>())
+                .abort_handle(),
+        );
+        app.last_tick = (now, wall);
+        app.check_resume(now, wall - Duration::from_secs(10));
+        assert!(app.servers.iter().all(|s| s.next == later));
+        app.last_tick = (now, wall);
+        app.check_resume(
+            now + Duration::from_secs(10),
+            wall + Duration::from_secs(10),
+        );
+        assert!(app.servers.iter().all(|s| s.next == later));
+        app.check_resume(
+            now + Duration::from_secs(10),
+            wall + Duration::from_secs(310),
+        );
+        assert_eq!(app.servers[0].next, now + Duration::from_secs(10));
+        assert!(app.servers[1..].iter().all(|s| s.next == later));
+        assert_eq!(app.servers[0].failures, 5);
+        assert!(app.servers[3].pending.is_some());
+    }
+
+    #[test]
+    fn retries_are_isolated_capped_and_reset_by_inventory() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let ctx = egui::Context::default();
+        let later = Instant::now() + Duration::from_secs(120);
+        for alias in ["offline", "healthy", "untrusted"] {
+            let mut server = ssh_fixture(alias);
+            server.next = later;
+            app.servers.push(server);
+        }
+        for reason in [
+            "SSH host key unverified",
+            "SSH authentication failed",
+            "SSH configuration error",
+        ] {
+            app.tx
+                .send(Reply {
+                    id: 2,
+                    generation: 0,
+                    created: None,
+                    rows: Err(reason.into()),
+                    message: None,
+                })
+                .unwrap();
+            app.sync(&ctx);
+            assert!(app.servers[2].paused);
+            assert_eq!(
+                app.servers[2].retry_status(Instant::now()).as_deref(),
+                Some("Automatic retries paused")
+            );
+        }
+        for seconds in [6, 12, 24, 48, 60, 60] {
+            let before = Instant::now();
+            app.tx
+                .send(Reply {
+                    id: 0,
+                    generation: 0,
+                    created: None,
+                    rows: Err("SSH timed out".into()),
+                    message: None,
+                })
+                .unwrap();
+            app.sync(&ctx);
+            let server = &app.servers[0];
+            let delay = Duration::from_secs(seconds);
+            assert!(
+                !server.paused
+                    && server.next >= before + delay
+                    && server.next <= Instant::now() + delay
+            );
+            assert_eq!(
+                server.retry_status(server.next - delay),
+                Some(format!("Retry in {seconds}s"))
+            );
+            assert_eq!(app.servers[1].next, later);
+            assert!(app.servers[2].pending.is_none());
+        }
+        app.tx
+            .send(Reply {
+                id: 0,
+                generation: 0,
+                created: None,
+                rows: Ok(vec![]),
+                message: None,
+            })
+            .unwrap();
+        app.sync(&ctx);
+        assert_eq!(app.servers[0].failures, 0);
+        assert!(app.servers[0].retry_status(Instant::now()).is_none());
+    }
 
     #[test]
     fn maximize_only_after_the_first_painted_frame() {
