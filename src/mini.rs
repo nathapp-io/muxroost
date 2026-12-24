@@ -185,6 +185,57 @@ impl App {
         }
     }
 
+    pub(crate) fn fit_dashboard_after_display_change(&mut self, ctx: &egui::Context) {
+        let Some(monitor) = ctx.input(|i| {
+            let v = i.viewport();
+            if v.minimized == Some(true) || v.fullscreen == Some(true) || v.maximized == Some(true)
+            {
+                return None;
+            }
+            v.monitor_size
+                .filter(|m| m.is_finite() && m.x > 1. && m.y > 1.)
+        }) else {
+            return;
+        };
+        // No monitor origin is available here. Let the compositor choose the position.
+        if self
+            .dashboard_monitor
+            .replace(monitor)
+            .is_some_and(|last| last != monitor)
+        {
+            self.mini_position = None;
+            let current = ctx.screen_rect().size();
+            let fitted = current.min(available(ctx));
+            if fitted != current {
+                ctx.send_viewport_cmd(Win::InnerSize(fitted));
+            }
+        }
+    }
+
+    pub(crate) fn recover_window(&mut self, ctx: &egui::Context, area: Option<[i32; 4]>) {
+        self.mini_position = None;
+        let (origin, limit) = match area {
+            Some([x, y, w, h]) if w > 0 && h > 0 => {
+                (egui::pos2(x as f32, y as f32), vec2(w as f32, h as f32))
+            }
+            _ => (egui::Pos2::ZERO, available(ctx).min(vec2(1024., 768.))),
+        };
+        // Leave space for native decorations. Keep the current workspace and pin state.
+        let size = self
+            .mini
+            .as_ref()
+            .and_then(|d| d.requested)
+            .unwrap_or(vec2(980., 700.))
+            .min((limit - vec2(48., 80.)).max(Vec2::splat(1.)));
+        ctx.send_viewport_cmd(Win::Minimized(false));
+        ctx.send_viewport_cmd(Win::Fullscreen(false));
+        ctx.send_viewport_cmd(Win::Maximized(false));
+        ctx.send_viewport_cmd(Win::InnerSize(size));
+        ctx.send_viewport_cmd(Win::OuterPosition(origin + (limit - size) * 0.5));
+        ctx.send_viewport_cmd(Win::Focus);
+        ctx.request_repaint();
+    }
+
     pub(crate) fn resize(&mut self, ctx: &egui::Context) {
         self.host_drawer = false;
         self.chooser_open = false;
@@ -212,6 +263,7 @@ impl App {
                 self.settings = false;
                 self.watch = None;
             }
+            self.dashboard_monitor = None;
             let limit = available(ctx);
             ctx.send_viewport_cmd(Win::InnerSize(desktop.size.min(limit)));
             if desktop.maximized {
@@ -469,7 +521,7 @@ impl App {
                     if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
                         ctx.send_viewport_cmd(Win::Minimized(true));
                     }
-                    ui.add(
+                    let badge = ui.add(
                         egui::Label::new(
                             egui::RichText::new(format!("{needs} alerts · {active} active")).color(
                                 if needs > 0 {
@@ -481,8 +533,16 @@ impl App {
                                 },
                             ),
                         )
-                        .truncate(),
+                        .truncate()
+                        .sense(egui::Sense::drag()),
                     );
+                    if badge
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text("Drag to move Mini")
+                        .drag_started_by(egui::PointerButton::Primary)
+                    {
+                        ctx.send_viewport_cmd(Win::StartDrag);
+                    }
                 });
                 if !totals.is_empty() {
                     ui.add(
@@ -943,6 +1003,41 @@ mod tests {
             .commands
             .iter()
             .any(|c| matches!(c, Win::OuterPosition(_))));
+    }
+
+    #[test]
+    fn dashboard_fits_a_smaller_display_once_without_moving_or_focusing() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let ctx = egui::Context::default();
+        let large = vec2(1920., 1080.);
+        let small = vec2(800., 600.);
+        let mut frame = |monitor, minimized| {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 750.));
+            let mut input = egui::RawInput {
+                focused: false,
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            let v = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            v.monitor_size = Some(monitor);
+            v.minimized = Some(minimized);
+            v.inner_rect = Some(rect);
+            v.outer_rect = Some(rect.expand2(vec2(4., 16.)));
+            let out = ctx.run(input, |ctx| app.render(ctx));
+            let cmds = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(!cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Win::OuterPosition(_) | Win::Focus | Win::Minimized(_))));
+            cmds.iter().find_map(|cmd| match cmd {
+                Win::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+        };
+        assert_eq!(frame(large, false), None);
+        assert_eq!(frame(small, true), None);
+        assert_eq!(frame(small, false), Some(vec2(792., 568.)));
+        assert_eq!(frame(small, false), None);
+        assert_eq!(frame(large, false), None);
     }
 
     #[test]
