@@ -37,5 +37,10 @@ for pass in clean reinstall; do
     if [ "$(uname -s)" = Linux ]; then cmp "$pkg/muxroost" "$binary"; fi
 done
 if [ "${1:-}" = --desktop ]; then
+    # Use the same managed X11 desktop as the focus tests.
+    openbox --sm-disable &
+    wm=$!
+    trap 'kill "$wm" 2>/dev/null || true; rm -rf "$work"' EXIT
+    timeout 10 sh -c 'until xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; do sleep 0.1; done'
     python3 -B tests/soak.py "$binary" --seconds 10 --x11
 fi
