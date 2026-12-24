@@ -15,6 +15,13 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | Six GitHub milestones, nine feature issues and #1 release checklist | Created and assigned |
 
+## P0 desktop acceptance
+
+Headless tests cover global shortcuts without focus requests, display shrink after minimize, and tray recovery during a confirmation. The isolated X11 check uses Openbox and a second client for typing, fullscreen, pinning and minimize/restore. These checks leave physical playback and compositor behavior open.
+
+- [#2](https://github.com/nathapp-io/muxroost/issues/2) — On X11, Wayland and macOS Spaces, type in Chrome across several polls and toggle Mini and Pin. Verify the text and active window. Check playback, video controls, fullscreen and picture-in-picture. Record whether Mini stays visible and whether the tray fallback works.
+- [#3](https://github.com/nathapp-io/muxroost/issues/3) — Drag the Mini count to a secondary monitor. Minimize, unplug the display and restore from the tray or Dock. Try Recover window, expand and relaunch. Check mixed scaling, equal-size monitors and a monitor left of the primary. Confirm the title bar is reachable and attached sessions survive.
+
 ## 0.4.0 background monitoring
 
 Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.

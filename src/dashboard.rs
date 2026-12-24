@@ -1924,6 +1924,7 @@ impl App {
             self.mini_view(ctx);
             return;
         }
+        self.fit_dashboard_after_display_change(ctx);
         let previous = self.terminal_layout.take();
         let opening = self.confirmation.is_none();
         let overlay_before = self.confirmation.is_some()

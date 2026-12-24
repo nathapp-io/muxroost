@@ -39,7 +39,20 @@ static void start_tray(void) {
 }
 
 static void choose(GtkMenuItem *item, gpointer data) {
-    puts(g_object_get_data(G_OBJECT(item), "action"));
+    const char *action = g_object_get_data(G_OBJECT(item), "action");
+    if (!strcmp(action, "recover")) {
+        // Query at click time: the monitor that hosted Mini may have gone away.
+        GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(item));
+        GdkMonitor *monitor = gdk_display_get_primary_monitor(display);
+        if (!monitor) monitor = gdk_display_get_monitor(display, 0);
+        if (monitor) {
+            GdkRectangle area;
+            gdk_monitor_get_workarea(monitor, &area);
+            printf("recover/%d/%d/%d/%d\n", area.x, area.y, area.width, area.height);
+            return;
+        }
+    }
+    puts(action);
 }
 
 static void populate(char *line) {

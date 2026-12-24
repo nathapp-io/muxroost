@@ -49,7 +49,7 @@ jobs:
         run: bash tests/release.sh
       - name: Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libayatana-appindicator3-1 dbus-x11 tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libayatana-appindicator3-1 dbus-x11 tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool openbox xterm x11-utils wmctrl
       - name: macOS dependencies
         if: runner.os == 'macOS'
         run: command -v tmux || brew install tmux
@@ -60,9 +60,9 @@ jobs:
       - run: node tests/opencode.mjs
       - run: sh tests/tmux.sh
       - run: cargo build --release --locked
-      - name: Exercise the tray process and X11 shortcuts on an isolated display
+      - name: Exercise X11 focus, pinning and shortcuts on an isolated display
         if: runner.os == 'Linux'
-        run: MUXROOST_TEST_XVFB=1 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 timeout 30 dbus-run-session -- xvfb-run -a python3 -B tests/desktop.py target/release/muxroost
+        run: MUXROOST_TEST_XVFB=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 timeout 60 dbus-run-session -- xvfb-run -a python3 -B tests/desktop.py target/release/muxroost
       - name: Package desktop app
         run: sh scripts/package.sh
       - name: Check packaged Linux glibc requirements and open the desktop window

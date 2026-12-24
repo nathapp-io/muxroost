@@ -21,7 +21,7 @@ On macOS, check the corresponding checksum with `shasum -a 256 -c *.sha256`, exp
 
 ## Daily use
 
-These instructions cover the source tree. Published preview artifacts may have earlier controls. The redesigned desktop builds on Linux x86_64. The macOS build and physical checks on both platforms remain open, including focus, display removal, fullscreen and recovery after minimize.
+These instructions cover the source tree. Published preview artifacts may have earlier controls. Linux and macOS builds have passed CI. Physical checks remain open for focus, display removal, fullscreen and recovery after minimize.
 
 1. Pick **SSH** or **Local**. Enter the host and optional username or choose a literal alias from the main SSH config. Verify the server fingerprint using OpenSSH in a terminal first. Background polling requires a login that works without prompts. Private keys and passwords stay with OpenSSH.
 2. Use **Socket and tmux path** for a named tmux server or custom executable. MuxRoost checks the normal PATH plus common system, Homebrew, Snap, Nix and user locations. If a session is missing, compare the account, socket and `command -v tmux` in your normal login.
@@ -61,7 +61,7 @@ Minimize the window to keep monitoring. The Linux indicator or macOS menu bar sh
 
 **Ctrl+Shift+N** (**Cmd+Shift+N** on macOS) opens the new tmux session form, expanding Mini if needed. The focused terminal or selected host determines the default. Otherwise the first available host is selected. Check the host, optionally enter a name, then press Enter or click **Create**. If you assigned N to another action, Settings shows the available shortcut.
 
-Global shortcuts start off. When enabled, **Ctrl+Alt+M** toggles Mini and **Ctrl+Alt+P** toggles Pin from another app. On macOS use Control+Option with US key positions. Changing a letter also changes its in-app shortcut. On X11 an existing binding can prevent registration. On Wayland the desktop must support the GlobalShortcuts portal and may ask you to approve or change the keys. The compositor may restrict focus requests.
+Global shortcuts start off. When enabled, **Ctrl+Alt+M** toggles Mini and **Ctrl+Alt+P** toggles Pin from another app. Neither shortcut requests keyboard focus. To intentionally focus MuxRoost, choose **Open Mini** or **Dashboard** from the tray. On macOS use Control+Option with US key positions. Changing a letter also changes its in-app shortcut. On X11 an existing binding can prevent registration. On Wayland the desktop must support the GlobalShortcuts portal and may ask you to approve or change the keys. The compositor may restrict focus requests.
 
 **Codex, Claude Code and nax** work without hooks. Start the agent in a monitored tmux pane. MuxRoost checks the foreground command and uses the last 12 nonblank lines of the visible screen to recognize busy indicators, questions, approvals, errors and idle prompts. Preview labels these estimates **detected**. A recognized `nax run` returning to its shell can also trigger a turn-ended alert. This says nothing about whether the run succeeded.
 
@@ -75,7 +75,7 @@ Detection runs on the tmux host with standard shell tools including `awk` and, f
 
 ### Mini and recovery
 
-Choose **Mini** in the toolbar to monitor all sessions. Unmuted waiting and error sessions appear first. Pinned sessions lead within each group. Scroll for more rows. The header counts unmuted waiting and error sessions. Monitoring continues at a slower cadence and the session list does not forward terminal input. **Expand** or Escape returns to your workspace with surviving tabs. Clicking a Mini row opens its dashboard preview and clears filters. With Mini focused, press **Ctrl+1** through **Ctrl+9** to open the corresponding numbered session in a compact terminal inside Mini. **Ctrl+click** opens any row, including sessions beyond the first nine. Use Command on macOS. Existing terminal tabs are reused.
+Choose **Mini** in the toolbar to monitor all sessions. Unmuted waiting and error sessions appear first. Pinned sessions lead within each group. Scroll for more rows. The header counts unmuted waiting and error sessions. Drag the alert count to move Mini. Monitoring continues at a slower cadence and the session list does not forward terminal input. **Expand** or Escape returns to your workspace with surviving tabs. Clicking a Mini row opens its dashboard preview and clears filters. With Mini focused, press **Ctrl+1** through **Ctrl+9** to open the corresponding numbered session in a compact terminal inside Mini. **Ctrl+click** opens any row, including sessions beyond the first nine. Use Command on macOS. Existing terminal tabs are reused.
 
 The compact terminal keeps Mini’s pin and opacity settings. **Back** or **Ctrl+Shift+B** returns to the session list without detaching. **Expand** or **Ctrl+Shift+M** opens the same terminal in the full workspace. While typing in the compact terminal, Escape goes to the terminal application.
 
@@ -83,7 +83,9 @@ Mini shows an orange starburst for Claude Code, a white terminal hexagon for Cod
 
 With MuxRoost focused, **Ctrl+Shift+M** toggles Mini and Expand, and **Ctrl+Shift+P** toggles Pin. On macOS use Command instead of Ctrl. **Settings → Pinned Mini opacity** adjusts the background from 60% to 100% (default 85%). Only pinned Mini uses transparency. Text stays opaque. Desktop compositor support varies.
 
-**Pin** requests always-on-top for the window independently of session stars. Use **Minimize** and restore through the desktop window switcher or Dock. Closing in Mini or the compact terminal restores the expanded dashboard size on the next launch. Expand fits the saved size to the reported monitor dimensions. Returning to Mini requests its last dragged position during the same run when the desktop provides coordinates and the monitor dimensions still match. The desktop controls placement, including moving the window after display removal. If it remains offscreen, use the desktop’s window move command. Pinning and placement can vary on Wayland and over fullscreen apps.
+**Pin** requests always-on-top for the window independently of session stars. Use **Minimize** and restore through the desktop window switcher or Dock. Closing in Mini or the compact terminal restores the expanded dashboard size on the next launch. Expand fits the saved size to the reported monitor dimensions. Returning to Mini requests its last dragged position during the same run when the desktop provides coordinates and the monitor dimensions still match. After a monitor size change the normal dashboard shrinks to fit if needed. The desktop controls placement.
+
+If the window disappears after disconnecting a display, choose **Recover window** in the tray or menu bar. This restores the current view, leaves fullscreen and requests a centered window on the primary display. It keeps your tabs and pending confirmation. If the compositor ignores placement, use its window move command. If fullscreen video hides Mini, use the tray count or switch to windowed video. Pinning and placement depend on the compositor, especially on Wayland and in macOS Spaces.
 
 ### Session lifetime and startup
 
