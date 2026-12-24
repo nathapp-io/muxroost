@@ -32,11 +32,19 @@ function work(line,    parts,k,j,t,count,job_count) {
 # Claude's agent switcher counts the main thread too. Its specific wait
 # message appears above the input box, often well above the last four rows.
 # Scan bottom-up so that an older transcript line cannot override the footer.
-function claude_work(line, below,    count) {
+function claude_work(line, below,    count,suffix) {
     # The switcher retains completed agents. Only trust a completion footer
     # next to the input box, allowing an intervening update banner.
-    if (line ~ /^[^[:alnum:]]+.+ for [0-9].* · done [0-9][0-9]?:[0-9][0-9]( [ap]m)?[[:space:]]*$/ &&
-        below ~ /^[[:space:]]*(──|--|❯|[^[:alnum:]]*update installed)/) completed = 1
+    if (!completed && below ~ /^[[:space:]]*(──|--|❯|[^[:alnum:]]*update installed)/ &&
+        match(line, /^[^[:alnum:]]+.+ for [0-9].* · done [0-9][0-9]?:[0-9][0-9]( [ap]m)?/)) {
+        suffix = substr(line, RLENGTH + 1)
+        if (suffix ~ /^[[:space:]]*$/) completed = 1
+        else if (suffix ~ /^ · [1-9][0-9]?[0-9]? shells? still running[[:space:]]*$/) {
+            completed = 1
+            sub(/^ · /, "", suffix)
+            completed_shells = suffix + 0
+        }
+    }
     if (!managed && match(line, /←[[:space:]]+[1-9][0-9]?[0-9]?[[:space:]]+agents?([[:space:]]|$)/)) {
         count = substr(line, RSTART, RLENGTH)
         sub(/^[^0-9]+/, "", count)
@@ -74,6 +82,8 @@ END {
             if (s ~ /starting chat · ctrl\+c to cancel/) busy = 1
         }
     }
+    # The same shell count can appear in both the completion line and the footer.
+    if (idle && completed_shells > shells) shells = completed_shells
     if (pending) agents = pending
     else if (managed > 1 && !agents && !(completed && idle)) agents = managed - 1
     tasks -= agents + shells
