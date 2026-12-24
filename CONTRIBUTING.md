@@ -8,6 +8,10 @@ Keep process execution out of the render loop. Validate SSH aliases and tmux ide
 
 For UI changes, include the desktop environment, display scaling and keyboard focus behavior. Use synthetic session names in screenshots.
 
+## Desktop CI
+
+Pull requests and feature branch pushes run Linux verification. Pushes to `main` run both Linux and macOS. For an early macOS check on a branch, use the Desktop workflow in Actions or run `gh workflow run ci.yml --ref BRANCH -f platform=macos`. Manual checks do not publish packages.
+
 ## Publishing a release
 
 The Release workflow publishes automatically when a new version tag is pushed. Use a prerelease version such as `0.3.0-preview.1` for a preview. A plain version such as `0.3.0` creates a stable release. Omit SemVer build metadata.
