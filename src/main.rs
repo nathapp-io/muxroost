@@ -215,6 +215,7 @@ struct App {
     rx: mpsc::Receiver<Reply>,
     capture_tx: mpsc::Sender<Capture>,
     capture_rx: mpsc::Receiver<Capture>,
+    handoff_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
     watch: Option<Watch>,
     preview_key: Option<sessions::Key>,
     navigation: dashboard::Navigation,
@@ -288,6 +289,7 @@ impl App {
             rx,
             capture_tx,
             capture_rx,
+            handoff_errors: mpsc::channel(),
             watch: None,
             preview_key: None,
             navigation: Default::default(),
@@ -730,6 +732,9 @@ impl App {
 
     fn sync(&mut self, ctx: &egui::Context) {
         self.check_resume(Instant::now(), SystemTime::now());
+        if self.text.is_empty() && self.handoff_errors.1.try_recv().is_ok() {
+            self.text = terminal::HANDOFF_ERROR.into();
+        }
         while let Ok(r) = self.rx.try_recv() {
             let s = &mut self.servers[r.id];
             if r.generation != s.generation {

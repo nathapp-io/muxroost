@@ -209,11 +209,11 @@ impl Tab {
                         .then(|| screen.mouse_protocol_encoding())
                 };
                 if let (Some(encoding), Some(pos), false) = (mouse, pos, self.scroll.reading()) {
-                    if focused && !self.closed {
+                    if focused && !self.stopped() {
                         let d = pos - response.rect.min;
                         let col = (1 + (d.x / cell.x) as u16).min(self.size.cols);
                         let row = (1 + (d.y / cell.y) as u16).min(self.size.rows);
-                        let _ = self.input.try_send(wheel_bytes(encoding, col, row, wheel));
+                        self.send(wheel_bytes(encoding, col, row, wheel));
                     }
                 } else {
                     self.scroll.move_by(wheel, ctx);
