@@ -40,6 +40,7 @@ struct Server {
     details: String,
     alerts: alerts::Alerts,
     muted: HashSet<u64>,
+    server_identity: Option<(u64, u64)>,
     favorites: HashSet<u64>,
     changes: HashSet<u64>,
     last_seen: Option<Instant>,
@@ -72,6 +73,7 @@ impl Server {
             failures: 0,
             alerts: Default::default(),
             muted: HashSet::new(),
+            server_identity: None,
             favorites: HashSet::new(),
             changes: HashSet::new(),
             last_seen: None,
@@ -120,16 +122,16 @@ impl Server {
     fn receive(&mut self, rows: Vec<Pane>, quiet: bool) -> Option<alerts::Alert> {
         sessions::update_history(self.slot, &self.panes, &rows, &mut self.history);
         let old: HashMap<_, _> = self.panes.iter().map(|p| (p.window, p.activity)).collect();
-        if let (Some(a), Some(b)) = (self.panes.first(), rows.first()) {
-            if (a.server, a.started) != (b.server, b.started) {
-                self.favorites.clear();
-                self.muted.clear();
-                self.changes.clear();
-            } else {
-                for p in &rows {
-                    if old.get(&p.window).is_some_and(|v| *v != p.activity) {
-                        self.changes.insert(p.window);
-                    }
+        let identity = rows.first().map(|p| (p.server, p.started));
+        if self.server_identity != identity {
+            self.favorites.clear();
+            self.muted.clear();
+            self.changes.clear();
+            self.server_identity = identity;
+        } else {
+            for p in &rows {
+                if old.get(&p.window).is_some_and(|v| *v != p.activity) {
+                    self.changes.insert(p.window);
                 }
             }
         }
@@ -824,12 +826,17 @@ impl App {
                         (s.failures + 1).min(5)
                     };
                     s.panes.clear();
-                    s.alerts = Default::default();
+                    // A failed poll is not evidence that a session ended. Retain
+                    // mutes and cooldowns, but baseline the first recovered sample.
+                    s.alerts.reset_baseline();
                     s.changes.clear();
                     s.history.clear();
                     s.timers.clear();
-                    s.muted.clear();
-                    s.favorites.clear();
+                    if reason == "No server" {
+                        s.server_identity = None;
+                        s.muted.clear();
+                        s.favorites.clear();
+                    }
                 }
             }
             if self
@@ -1159,7 +1166,7 @@ dir=${0%/*}
 echo "$1" >> "$dir/requests"
 case "$1" in
     new-session) exit 0 ;; # committed, but no acknowledgement arrived
-    list-panes) echo '/dev/pts/1|0|%3|bash||321 $0 @1 %3 10 20 0  bash created' ;;
+    list-panes) echo '/dev/pts/1|0|%3|bash||321 $0 @1 %3 10 20 0		bash	created' ;;
     *) exit 1 ;;
 esac
 "#,

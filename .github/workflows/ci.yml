@@ -80,6 +80,7 @@ jobs:
       - run: python3 -B tests/hooks.py
       - run: node --check integrations/v1/muxroost.mjs
       - run: node tests/opencode.mjs
+      - run: node tests/agent-events.mjs
       - run: sh tests/tmux.sh
       - run: cargo build --release --locked
       - name: Exercise X11 focus, pinning and shortcuts on an isolated display
