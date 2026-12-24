@@ -88,30 +88,23 @@ jobs:
         run: MUXROOST_TEST_XVFB=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 timeout 60 dbus-run-session -- xvfb-run -a python3 -B tests/desktop.py target/release/muxroost
       - name: Package desktop app
         run: sh scripts/package.sh
-      - name: Check packaged Linux glibc requirements and open the desktop window
+      - name: Verify installed macOS bundle and ad hoc signature
+        if: runner.os == 'macOS'
+        run: sh tests/package.sh
+      - name: Check installed Linux desktop against 30 disposable panes
+        if: runner.os == 'Linux'
+        run: LIBGL_ALWAYS_SOFTWARE=1 timeout 90 dbus-run-session -- xvfb-run -a sh tests/package.sh --desktop
+      - name: Check Linux glibc requirements
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          tar -xzf dist/muxroost-Linux-x86_64.tar.gz -C "$RUNNER_TEMP"
-          binary="$RUNNER_TEMP/muxroost-Linux-x86_64/muxroost"
-          (cd dist && shasum -a 256 -c *.sha256)
-          mkdir -p "$RUNNER_TEMP/install-home"
-          HOME="$RUNNER_TEMP/install-home" XDG_DATA_HOME="$RUNNER_TEMP/install-data" sh "$RUNNER_TEMP/muxroost-Linux-x86_64/install.sh"
-          cmp "$binary" "$RUNNER_TEMP/install-home/.local/bin/muxroost"
-          test -f "$RUNNER_TEMP/install-data/applications/muxroost.desktop"
+          binary=target/release/muxroost
           getconf GNU_LIBC_VERSION
           required=$(readelf -W --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           echo "Highest required symbol version $required"
           test -n "$required"
           dpkg --compare-versions "${required#GLIBC_}" le 2.39
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a bash -eu -c '
-            "$1" &
-            pid=$!
-            trap "kill $pid 2>/dev/null || true" EXIT
-            timeout 30 xdotool search --sync --onlyvisible --name MuxRoost
-            kill -0 "$pid"
-          ' bash "$binary"
       - uses: actions/upload-artifact@v6
         with:
           name: muxroost-${{ matrix.os }}
