@@ -113,7 +113,7 @@ The P0–P5 milestones below track release evidence separately from the redesign
 | P3 Terminals | [#7](https://github.com/nathapp-io/muxroost/issues/7) | External adapters and copy attach | Verify desktop launch, shared connections and quit behavior |
 | P3 Terminals | [#8](https://github.com/nathapp-io/muxroost/issues/8) | Embedded PTY tabs, resize, scrollback, basic input | Check editors, wide characters, keyboard shortcuts, disconnect and tab cleanup |
 | P4 Alerts | [#9](https://github.com/nathapp-io/muxroost/issues/9) | Optional pane events, quiet setting, agent and session notifications | Versioned OpenCode, Codex and Claude Code adapters, per-session mute and cooldown |
-| P5 Distribution | [#10](https://github.com/nathapp-io/muxroost/issues/10) | CI build matrix and preview archives | Clean installations, dependency lock, signing decision, performance and soak evidence |
+| P5 Distribution | [#10](https://github.com/nathapp-io/muxroost/issues/10) | Locked builds, isolated installs and Linux 30-pane smoke test | Clean machines, signing decision, native performance and 24-hour soak evidence |
 
 ## Architecture record
 
@@ -126,6 +126,26 @@ This consolidates the earlier monitoring plan and SSH proposal. SSH and both ter
 5. **Evidence** — `@muxroost` is an optional pane option with `working`, `waiting`, `done`, `idle` or `error` followed by a colon and event ID. Polling can miss short events. Require explicit lifecycle evidence from future adapters and never infer success from output. Include the agent and session name in alerts. Omit terminal content and connection details.
 
 ## Release evidence
+
+### P5 distribution checks
+
+Build with `cargo build --release --locked`, then run `sh scripts/package.sh` and `sh tests/package.sh`. The latter checks the checksum and installs twice into a temporary home. Linux CI also launches the installed binary on Xvfb and checks that it polls 30 panes and the same jobs survive termination. macOS CI verifies the installed ad hoc signature. The preview has no notarization or Developer ID signature. Linux provides SHA256 checksums without a detached signature.
+
+On fresh Ubuntu and macOS machines, follow the README with downloaded artifacts. Record the archive digest, desktop, dependencies, security prompts, launcher behavior, version, reinstall and uninstall results in #10. Preserve default security settings. A temporary home on a build runner cannot expose all missing runtime dependencies or Gatekeeper behavior.
+
+Run the following from the matching source checkout in a disposable desktop account with tmux installed. Quit other MuxRoost instances, keep the dashboard visible and prevent sleep. On macOS use `$HOME/Applications/MuxRoost.app/Contents/MacOS/muxroost` for the binary.
+
+```sh
+binary="$HOME/.local/bin/muxroost"
+python3 tests/soak.py "$binary" --seconds 300 > idle.log
+python3 tests/soak.py "$binary" --seconds 86400 > soak.log
+```
+
+Each run starts a private tmux server and 30 sleeping jobs, waits for a full inventory query and samples after five seconds of warmup. Check the final survival message and process exit status. Compare cumulative main-process CPU against the five-minute target below. Inspect RSS over the full day for a sustained upward trend and check helper processes separately. The short CI run supplies no performance verdict.
+
+Measure visible discovery and preview separately with video playing. On a healthy LAN, record the screen while creating a pane and then selecting panes with distinct markers. Time creation to visible listing and each selection to the matching rendered marker. Report the slowest discovery and the 19th fastest of 20 preview times (p95), including any timeouts as failures. The first local inventory query excludes rendering and network latency.
+
+### Earlier verification
 
 Phase 6 started on 2026-12-23 on Ubuntu 24.04.5 x86_64 with Cargo and rustc 1.100.1. The locked offline release build, rustfmt check, Clippy with warnings denied, 51 Rust tests, two Python hook tests and JavaScript syntax check passed. The Linux preview archive passed checksum verification and a temporary per-user install reproduced the release executable and created the launcher.
 
