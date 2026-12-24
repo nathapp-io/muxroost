@@ -33,6 +33,10 @@ function work(line,    parts,k,j,t,count,job_count) {
 # message appears above the input box, often well above the last four rows.
 # Scan bottom-up so that an older transcript line cannot override the footer.
 function claude_work(line, below,    count) {
+    # The switcher retains completed agents. Only trust a completion footer
+    # next to the input box, allowing an intervening update banner.
+    if (line ~ /^[^[:alnum:]]+.+ for [0-9].* · done [0-9][0-9]?:[0-9][0-9]( [ap]m)?[[:space:]]*$/ &&
+        below ~ /^[[:space:]]*(──|--|❯|[^[:alnum:]]*update installed)/) completed = 1
     if (!managed && match(line, /←[[:space:]]+[1-9][0-9]?[0-9]?[[:space:]]+agents?([[:space:]]|$)/)) {
         count = substr(line, RSTART, RLENGTH)
         sub(/^[^0-9]+/, "", count)
@@ -71,7 +75,7 @@ END {
         }
     }
     if (pending) agents = pending
-    else if (managed > 1 && !agents) agents = managed - 1
+    else if (managed > 1 && !agents && !(completed && idle)) agents = managed - 1
     tasks -= agents + shells
     if (tasks < 0) tasks = 0
     tasks += jobs

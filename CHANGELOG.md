@@ -1,6 +1,11 @@
 # MuxRoost changelog
 
-## 0.4.0-preview.1 (unreleased)
+## 0.4.0-preview.2 (unreleased)
+
+- Publish verified Linux and macOS preview packages independently. Stable releases still require both platforms.
+- Clear stale Claude Code subagent counts when a completed turn returns to the prompt. Explicit background work still counts.
+
+## 0.4.0-preview.1
 
 - Open the matching full or Mini terminal from a desktop notification on supported desktops.
 - Show the elapsed time for the current session status in Mini.

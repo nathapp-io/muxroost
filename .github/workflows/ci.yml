@@ -8,6 +8,9 @@ on:
       release_tag:
         type: string
         required: true
+      platform:
+        type: string
+        default: both
 permissions:
   contents: read
 jobs:
@@ -15,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out the exact event commit
@@ -41,6 +44,9 @@ jobs:
             echo "::error::Release tag must match Cargo.toml (v$version). Omit build metadata."
             exit 1
           fi
+      - name: Test release handling
+        if: runner.os == 'Linux'
+        run: bash tests/release.sh
       - name: Linux dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libayatana-appindicator3-1 dbus-x11 tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool
