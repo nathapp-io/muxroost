@@ -200,11 +200,13 @@ fn toggle(set: &mut HashSet<u64>, id: u64) {
         set.insert(id);
     }
 }
-fn age(time: Instant) -> String {
+fn age(ctx: &egui::Context, time: Instant) -> String {
     let n = time.elapsed().as_secs();
     if n < 5 {
+        ctx.request_repaint_after(Duration::from_secs(5).saturating_sub(time.elapsed()));
         "now".into()
     } else if n < 60 {
+        ctx.request_repaint_after(Duration::from_secs(1));
         format!("{n}s ago")
     } else {
         format!("{}m ago", n / 60)
@@ -1201,14 +1203,13 @@ impl App {
                 if w.paused { "PAUSED" } else { "● LIVE" },
             );
             if let Some(t) = w.at {
-                ui.label(age(t));
+                ui.label(age(ui.ctx(), t));
             }
             if ui
                 .button(if w.paused { "Resume" } else { "Pause" })
                 .clicked()
             {
                 w.paused = !w.paused;
-                w.next = Instant::now();
             }
             if ui.button("Copy output").clicked() {
                 ui.ctx().copy_text(w.snapshot.clone());
@@ -1578,9 +1579,12 @@ impl App {
                     ui.colored_label(tone(&s.status),state);
                     if s.busy{ui.spinner();}
                     if let Some(retry) = s.retry_status(Instant::now()) {
+                        if !s.paused && s.pending.is_none() {
+                            ui.ctx().request_repaint_after(Duration::from_secs(1));
+                        }
                         ui.colored_label(GOLD, retry);
                     }
-                    if let Some(at)=s.last_seen{ui.colored_label(DIM,format!("Last sync {}",age(at)));}
+                    if let Some(at)=s.last_seen{ui.colored_label(DIM,format!("Last sync {}",age(ui.ctx(), at)));}
                 });
                 if s.creation.is_some() && !s.busy {
                     ui.colored_label(GOLD, "Creation unconfirmed. Killing and further creation are blocked.");
@@ -2517,6 +2521,103 @@ mod tests {
     }
 
     #[test]
+    fn idle_dashboard_waits_for_the_next_visible_deadline() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let now = Instant::now();
+        let poll = Duration::from_secs(3);
+        app.add(fixture_host(), false);
+        let pane = fixture_pane();
+        app.servers[0].receive(vec![pane.clone()], true);
+        app.servers[0].next = now + poll;
+        assert_eq!(app.next_repaint(now, false), poll);
+
+        app.servers[0].next = now;
+        assert_eq!(app.next_repaint(now, false), Duration::ZERO);
+        app.servers[0].pending = Some(
+            app.runtime
+                .spawn(std::future::pending::<()>())
+                .abort_handle(),
+        );
+        assert!(app.next_repaint(now, false) > poll);
+        app.disconnect(0);
+        assert!(app.next_repaint(now, false) > poll);
+    }
+
+    #[test]
+    fn unchanged_previews_update_freshness_without_repainting() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), false);
+        let pane = fixture_pane();
+        app.servers[0].receive(vec![pane.clone()], true);
+        app.watch(0, pane);
+        let (tx, latest) = tokio::sync::watch::channel(None);
+        let worker = || {
+            app.runtime
+                .spawn(std::future::pending::<()>())
+                .abort_handle()
+        };
+        app.watch.as_mut().unwrap().worker = Some(PreviewWorker {
+            latest,
+            job: worker(),
+        });
+        let at = Instant::now();
+        let send = |seconds, text| {
+            publish_preview(
+                &tx,
+                Capture {
+                    at: at + Duration::from_secs(seconds),
+                    text,
+                },
+            )
+        };
+        assert!(send(0, Ok("one".into())));
+        app.capture();
+        assert!(!send(2, Ok("one".into())));
+        app.capture();
+        assert_eq!(
+            app.watch.as_ref().unwrap().at,
+            Some(at + Duration::from_secs(2))
+        );
+        assert!(send(4, Ok("two".into())));
+        app.capture();
+        assert_eq!(app.watch.as_ref().unwrap().snapshot, "two");
+        assert!(send(6, Err("offline".into())));
+        drop(tx);
+        app.capture();
+        assert!(app.watch.as_ref().unwrap().paused);
+        app.update_preview_worker(&egui::Context::default(), false);
+        assert!(app.watch.as_ref().unwrap().worker.is_none());
+    }
+
+    #[test]
+    fn hidden_and_paused_previews_stop_the_worker() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), false);
+        let pane = fixture_pane();
+        app.servers[0].receive(vec![pane.clone()], true);
+        app.watch(0, pane);
+        for (minimized, settings, paused) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let (tx, latest) = tokio::sync::watch::channel(None);
+            let w = app.watch.as_mut().unwrap();
+            w.worker = Some(PreviewWorker {
+                latest,
+                job: app
+                    .runtime
+                    .spawn(std::future::pending::<()>())
+                    .abort_handle(),
+            });
+            w.paused = paused;
+            app.settings = settings;
+            app.update_preview_worker(&egui::Context::default(), minimized);
+            assert!(tx.is_closed());
+        }
+    }
+
+    #[test]
     fn disconnected_preview_rejects_a_cloned_row_and_a_stale_watch() {
         let mut app = App::empty(Preferences::default(), vec![], String::new());
         app.add(fixture_host(), false);
@@ -2532,7 +2633,7 @@ mod tests {
         });
         assert!(app.watch.is_none());
         app.watch = Some(stale);
-        app.capture(&ctx);
+        app.capture();
         assert!(app.watch.is_none());
         assert_eq!(app.serial, 1);
     }
