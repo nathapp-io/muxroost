@@ -34,6 +34,7 @@ check tmux -V
 check python3 -B tests/hooks.py
 check node --check integrations/v1/muxroost.mjs
 check node tests/opencode.mjs
+check node tests/agent-events.mjs
 check sh tests/tmux.sh
 check cargo fmt --all -- --check
 check env MUXROOST_DISPOSABLE=1 cargo test --all-targets --locked

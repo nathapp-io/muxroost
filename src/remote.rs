@@ -195,8 +195,17 @@ pub fn destination(s: &str) -> bool {
 }
 
 fn parse(line: &str) -> Option<Pane> {
-    let mut fields = line.splitn(10, ' ');
-    Some(Pane {
+    // Free-text fields must not shift command or hook data into a session
+    // title shown on the desktop. Reject rows with unexpected delimiters.
+    let mut values = line.split('\t');
+    let mut fields = values.next()?.split(' ');
+    let event = values.next()?;
+    let command = values.next()?;
+    let title = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let pane = Pane {
         server: fields.next()?.parse().ok()?,
         session: fields.next()?.strip_prefix('$')?.parse().ok()?,
         window: fields.next()?.strip_prefix('@')?.parse().ok()?,
@@ -205,23 +214,22 @@ fn parse(line: &str) -> Option<Pane> {
         activity: fields.next()?.parse().ok()?,
         attached: fields.next()?.parse::<u32>().ok()? > 0,
         work: Default::default(),
-        event: fields.next()?.chars().take(150).collect(),
-        command: fields
-            .next()?
+        event: event.chars().take(150).collect(),
+        command: command
             .chars()
             .filter(|c| !c.is_control())
             .take(80)
             .collect(),
-        title: fields
-            .next()?
+        title: title
             .chars()
             .filter(|c| !c.is_control())
             .take(120)
             .collect(),
-    })
+    };
+    fields.next().is_none().then_some(pane)
 }
 
-const INVENTORY: &str = "#{pane_tty}|#{pane_dead}|#{pane_id}|#{pane_current_command}|#{@muxroost}|#{pid} #{session_id} #{window_id} #{pane_id} #{start_time} #{window_activity} #{session_attached} #{@muxroost} #{pane_current_command} #{session_name}";
+const INVENTORY: &str = "#{pane_tty}|#{pane_dead}|#{pane_id}|#{pane_current_command}|#{@muxroost}|#{pid} #{session_id} #{window_id} #{pane_id} #{start_time} #{window_activity} #{session_attached}\t#{@muxroost}\t#{pane_current_command}\t#{session_name}";
 
 fn inventory_script(base: &str) -> String {
     let script = include_str!("detect.sh")
@@ -564,6 +572,21 @@ impl Host {
 mod tests {
     use super::*;
     #[test]
+    fn inventory_keeps_command_and_hook_text_out_of_session_names() {
+        let p =
+            parse_sample("|321 $0 @1 %3 10 20 0\twaiting:codex-12\tprivate command\tbuild | one")
+                .unwrap();
+        assert_eq!(p.command, "private command");
+        assert_eq!(p.title, "build | one");
+        assert_eq!(p.source(), Some("Codex"));
+        let malformed =
+            parse_sample("|321 $0 @1 %3 10 20 0\twaiting:1 private\tbash\tdemo").unwrap();
+        assert_eq!(malformed.title, "demo");
+        assert_eq!(malformed.state(), "");
+        assert!(parse_sample("|321 $0 @1 %3 10 20 0\t\tcmd\tprivate\tdemo").is_none());
+    }
+
+    #[test]
     fn host_classifies_visible_prompts_without_returning_content() {
         let script = inventory_script("fixture");
         let fixture = include_str!("../tests/agent-panes.sh");
@@ -658,7 +681,7 @@ mod tests {
             socket: None,
             tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
         };
-        let mut pane = parse("321 $0 @1 %3 10 20 0  bash test").unwrap();
+        let mut pane = parse("321 $0 @1 %3 10 20 0\t\tbash\ttest").unwrap();
         let short = host.preview(&pane).await.unwrap();
         assert_eq!(short.lines().count(), 100);
         assert!(short.ends_with("last line"));
@@ -679,7 +702,7 @@ mod tests {
             socket: None,
             tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
         };
-        let mut pane = parse("321 $0 @1 %3 10 20 0  bash test").unwrap();
+        let mut pane = parse("321 $0 @1 %3 10 20 0\t\tbash\ttest").unwrap();
         let lines = host.history(&pane).await.unwrap();
         assert_eq!(lines.last().unwrap(), "last line");
         assert!(lines.len() > 600 && lines.len() < 700);
@@ -758,7 +781,7 @@ mod tests {
             socket: Some("work".into()),
             tmux_path: None,
         };
-        let p = parse("123 $2 @1 %3 100 200 0  bash name with spaces").unwrap();
+        let p = parse("123 $2 @1 %3 100 200 0\t\tbash\tname with spaces").unwrap();
         assert!(h
             .attach(&p)
             .ends_with("tmux -L work attach-session -t '$2'"));
