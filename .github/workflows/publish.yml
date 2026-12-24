@@ -1,0 +1,40 @@
+name: Publish verified packages
+on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    # Serialize only the uploads so the two previews cannot race to create the release.
+    concurrency:
+      group: upload-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out the exact event commit
+        run: |
+          set -eu
+          case "${GITHUB_SHA}" in
+            ????????????????????????????????????????) git init ;;
+            *) git init --object-format=sha256 ;;
+          esac
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git fetch --no-tags origin "$GITHUB_REF"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.platform == 'linux' && 'muxroost-ubuntu-24.04' || inputs.platform == 'macos' && 'muxroost-macos-latest' || 'muxroost-*' }}
+          merge-multiple: true
+          path: dist
+      - name: Verify checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+        run: bash scripts/publish.sh "$PLATFORM"

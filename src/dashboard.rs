@@ -5,6 +5,13 @@ use theme::{BG, CARD, DIM, EDGE, GOLD, MINT, RED};
 
 use sessions::{Key, Row};
 
+#[derive(Default)]
+pub(crate) struct Navigation {
+    tabs: isize,
+    rows: isize,
+    open: bool,
+}
+
 pub(crate) fn selection(current: Option<Key>, visible: &[Key]) -> Option<Key> {
     current
         .filter(|key| visible.contains(key))
@@ -15,7 +22,7 @@ pub(crate) fn selection(current: Option<Key>, visible: &[Key]) -> Option<Key> {
 fn columns(viewport: f32, width: f32) -> [f32; 5] {
     let extra = viewport > 720.;
     let host = viewport > 510.;
-    let status = 86.;
+    let status = 106.;
     let flexible = (width - status).max(0.);
     let activity = if extra { 110. } else { 0. };
     let unit = (flexible - activity).max(0.) / if extra { 3.6 } else { 2.6 };
@@ -81,7 +88,11 @@ fn table_cells(
         }
         return response;
     };
-    let pane = &row.panes[0];
+    let pane = row
+        .panes
+        .iter()
+        .find(|p| p.state() == row.state)
+        .unwrap_or(&row.panes[0]);
     let host = prefs.host_label(&server.host);
     let color = tone(&row.state);
     let title = if protected {
@@ -91,7 +102,13 @@ fn table_cells(
     };
     cell(&title, widths[0], theme::INK, 14.);
     cell(&host, widths[1], DIM, 13.);
-    cell(&pane.command, widths[2], DIM, 13.);
+    let work = sessions::work_counts(std::slice::from_ref(row)).label();
+    let mut command = pane.source().unwrap_or(&pane.command).to_owned();
+    if !work.is_empty() {
+        command.push_str(" · ");
+        command.push_str(&work);
+    }
+    cell(&command, widths[2], DIM, 13.);
     cell(&format!("● {}", row.state), widths[3], color, 13.);
     if widths[4] > 0. {
         if let Some(samples) = server.history.get(&row.key).filter(|s| !s.is_empty()) {
@@ -112,10 +129,7 @@ fn table_cells(
     } else {
         "Detached"
     };
-    response.on_hover_text(format!(
-        "{}\n{host} · {attached}\n{}",
-        pane.title, pane.command
-    ))
+    response.on_hover_text(format!("{}\n{host} · {attached}\n{}", pane.title, command))
 }
 
 fn card() -> Frame {
@@ -150,6 +164,37 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str) -> boo
         .labelled_by(title.id);
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
+fn group_buttons(ui: &mut Ui) -> [egui::Response; 2] {
+    ui.scope(|ui| {
+        let gap = 6.;
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        ui.spacing_mut().interact_size.y = 32.;
+        let width = ui.available_width();
+        let inline = width >= 246.;
+        let size = vec2(if inline { (width - gap) / 2. } else { width }, 32.);
+        let controls = |ui: &mut Ui| {
+            let connect = egui::Button::new(Text::new("Connect all").size(13.).color(MINT))
+                .fill(Color::from_rgb(29, 54, 50))
+                .stroke(Stroke::new(1_f32, Color::from_rgb(48, 91, 81)))
+                .corner_radius(6);
+            let disconnect =
+                egui::Button::new(Text::new("Disconnect all").size(13.)).corner_radius(6);
+            [
+                ui.add_sized(size, connect)
+                    .on_hover_text("Connect saved hosts in this group"),
+                ui.add_sized(size, disconnect)
+                    .on_hover_text("Detach embedded tabs in this group. tmux jobs keep running."),
+            ]
+        };
+        if inline {
+            ui.horizontal(controls).inner
+        } else {
+            controls(ui)
+        }
+    })
+    .inner
+}
+
 fn toggle(set: &mut HashSet<u64>, id: u64) {
     if !set.remove(&id) {
         set.insert(id);
@@ -168,7 +213,7 @@ fn age(time: Instant) -> String {
 pub(crate) fn tone(state: &str) -> Color {
     match state {
         "Online" | "working" | "active" => MINT,
-        "done" => Color::from_rgb(144, 186, 255),
+        "background" | "done" => Color::from_rgb(144, 186, 255),
         "waiting" | "No server" => GOLD,
         "Disconnected" | "idle" | "watching" | "quiet" | "unknown" | "" | "Connecting" => DIM,
         _ => RED,
@@ -248,6 +293,27 @@ pub(crate) struct TerminalLayout {
     secondary: Option<Key>,
     area: egui::Rect,
     stacked: bool,
+}
+
+fn tab_close(ui: &mut Ui, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(21., 21.), egui::Sense::click());
+    let response = response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let hover = response.hovered() || response.has_focus();
+    if hover {
+        ui.painter().rect_filled(rect, 6, RED.gamma_multiply(0.14));
+    }
+    let stroke = Stroke::new(1.4_f32, if hover { RED } else { DIM });
+    for direction in [-1., 1.] {
+        let offset = vec2(3.5, 3.5 * direction);
+        ui.painter()
+            .line_segment([rect.center() - offset, rect.center() + offset], stroke);
+    }
+    response
 }
 
 fn terminal_id() -> egui::Id {
@@ -621,7 +687,61 @@ impl App {
         }
     }
 
+    fn group_action(&mut self, hosts: &[Host], connect: bool) {
+        let mut changed = 0;
+        let mut skipped = 0;
+        for host in hosts {
+            if !self.prefs.saved.contains(host) {
+                continue;
+            }
+            let id = self
+                .servers
+                .iter()
+                .position(|s| s.host.same_destination(host));
+            if let Some(id) = id {
+                let server = &self.servers[id];
+                if server.host != *host || server.busy {
+                    skipped += 1;
+                    continue;
+                }
+                if connect {
+                    if server.online() || server.pending.is_some() {
+                        continue;
+                    }
+                    let server = &mut self.servers[id];
+                    server.paused = false;
+                    server.status = "Connecting".into();
+                    server.next = Instant::now();
+                } else {
+                    if server.status == "Disconnected" {
+                        continue;
+                    }
+                    self.disconnect(id);
+                }
+            } else if connect {
+                self.add(host.clone(), false);
+                if !self.servers.iter().any(|s| s.host == *host) {
+                    skipped += 1;
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            changed += 1;
+        }
+        self.home(None);
+        self.text = format!(
+            "{} {changed} hosts · {skipped} skipped (busy or different profile)",
+            if connect {
+                "Connecting to"
+            } else {
+                "Disconnected"
+            }
+        );
+    }
+
     fn saved_list(&mut self, ui: &mut Ui) {
+        let mut group_action = None;
         let mut selected = None;
         for (group, hosts) in self.prefs.grouped_saved() {
             let name = if group.is_empty() { "Ungrouped" } else { group };
@@ -629,9 +749,19 @@ impl App {
                 .id_salt(("saved-group", group))
                 .default_open(true)
                 .show(ui, |ui| {
+                    let [connect, disconnect] = group_buttons(ui);
+                    if connect.clicked() || disconnect.clicked() {
+                        group_action = Some((
+                            hosts.iter().copied().cloned().collect::<Vec<_>>(),
+                            connect.clicked(),
+                        ));
+                    }
                     for host in hosts {
                         if ui
-                            .button(self.prefs.host_label(host))
+                            .add_sized(
+                                [ui.available_width(), 32.],
+                                egui::Button::new(self.prefs.host_label(host)).truncate(),
+                            )
                             .on_hover_text(format!("Open or connect to {}", host.label()))
                             .clicked()
                         {
@@ -639,6 +769,10 @@ impl App {
                         }
                     }
                 });
+        }
+        if let Some((hosts, connect)) = group_action {
+            self.group_action(&hosts, connect);
+            return;
         }
         if let Some(host) = selected {
             if let Some(id) = self
@@ -672,12 +806,46 @@ impl App {
                 .suffix("%")
                 .text("Pinned Mini opacity"),
         );
-        ui.weak(format!(
-            "Mini / Expand  {}     Pin / Unpin  {}     Open Mini terminal  {}+1–9",
-            mini::MINI_KEYS,
-            mini::PIN_KEYS,
-            mini::OPEN_MOD
-        ));
+        ui.collapsing("Notifications", |ui| {
+            let policy = &mut self.prefs.notifications;
+            ui.checkbox(&mut policy.waiting, "Waiting for input");
+            ui.checkbox(&mut policy.errors, "Agent errors");
+            ui.checkbox(&mut policy.finished, "Turn ended (idle or done)");
+            ui.add(egui::Slider::new(&mut policy.cooldown,1..=300).suffix(" s").text("Per-host cooldown"));
+            ui.weak("Desktop alerts show the agent and session name, which may appear on your lock screen.");
+            ui.weak("Turn endings have a separate cooldown. Errors can interrupt the waiting cooldown. Quiet mode and session mute take priority.");
+        });
+        ui.collapsing("Agent status and setup", |ui| {
+            ui.label("Codex, Claude Code and nax are detected automatically from visible tmux prompts. Estimates can be wrong. Explicit events take priority.");
+            ui.weak("Optional hooks — review these examples on the tmux host before merging.");
+            ui.weak("1. Save the helper as ~/.config/muxroost/v1/status.py on the agent host. Requires Python 3 and tmux.");
+            if ui.button("Copy status.py").clicked() {
+                ui.ctx().copy_text(include_str!("../integrations/v1/status.py").into());
+            }
+            ui.weak("2. Merge Codex or Claude Code hook arrays, or save the OpenCode plugin as muxroost.js.");
+            ui.horizontal_wrapped(|ui|{
+                for (name,example) in [
+                    ("Copy Codex hooks",include_str!("../integrations/v1/codex.json")),
+                    ("Copy Claude Code hooks",include_str!("../integrations/v1/claude.json")),
+                    ("Copy OpenCode plugin",include_str!("../integrations/v1/muxroost.mjs"))
+                ] {
+                    if ui.button(name).clicked(){ ui.ctx().copy_text(example.into()); }
+                }
+            });
+            ui.weak("3. Start a turn and check its pane preview. Active and quiet describe tmux activity only.");
+            let mut count = 0;
+            for server in &self.servers {
+                for pane in &server.panes {
+                    if pane.source().is_some(){
+                        let source = pane.status_source();
+                        count+=1;
+                        ui.colored_label(tone(pane.state()),format!("{} · {} · %{} · {source} · {}",self.prefs.host_label(&server.host),pane.title,pane.pane,pane.state()));
+                    }
+                }
+            }
+            if count==0 {ui.weak("No agent states in the current inventory.");}
+        });
+        self.desktop_settings(ui);
         ui.checkbox(&mut self.prefs.restore_tabs, "Restore open tabs on startup");
         ui.checkbox(
             &mut self.prefs.reconnect,
@@ -763,6 +931,7 @@ impl App {
                 &self.servers[id].host,
                 pane,
                 ctx.clone(),
+                self.runtime.handle().clone(),
             ) else {
                 self.text = "Cannot start terminal.".into();
                 return None;
@@ -924,11 +1093,7 @@ impl App {
                                             connect = Some(saved.host.clone());
                                         }
                                     }
-                                    if ui
-                                        .button("×")
-                                        .on_hover_text(format!("Dismiss {name}"))
-                                        .clicked()
-                                    {
+                                    if tab_close(ui, &format!("Dismiss {name}")).clicked() {
                                         dismiss = Some(saved.clone());
                                     }
                                     continue;
@@ -950,14 +1115,7 @@ impl App {
                                 select = Some(key);
                             }
                             let label = format!("Detach {host} / {}", tab.name);
-                            let close = ui.button("×").on_hover_text(&label);
-                            close.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    ui.is_enabled(),
-                                    &label,
-                                )
-                            });
+                            let close = tab_close(ui, &label);
                             if reveal && self.workspace.focus == Some(key) {
                                 ui.scroll_to_rect(dot.union(close.rect), None);
                             }
@@ -1013,6 +1171,19 @@ impl App {
                 })
                 .response
                 .on_hover_text("Select window and pane");
+            let pane = &row.panes[index];
+            if !pane.state().is_empty() {
+                ui.colored_label(
+                    tone(pane.state()),
+                    format!("{} · {}", pane.status_source(), pane.state()),
+                );
+                if pane.work != Default::default() {
+                    ui.colored_label(tone("background"), pane.work.label());
+                }
+            } else {
+                ui.weak("No pane event")
+                    .on_hover_text("Settings → Agent status and setup");
+            }
         });
         let pane = &row.panes[index];
         if !self
@@ -1047,7 +1218,10 @@ impl App {
             {
                 self.text = "Check the external terminal in Settings or use Copy attach.".into();
             }
-            open = ui.add(primary("Open here")).clicked();
+            open = ui
+                .add(primary("Open here"))
+                .on_hover_text("Enter opens the selected session")
+                .clicked();
         });
         Frame::new()
             .fill(Color::from_rgb(11, 14, 18))
@@ -1240,6 +1414,7 @@ impl App {
             .collect();
         rows.sort_by_key(|row| !row.pinned);
         let keys: Vec<_> = rows.iter().map(|row| row.key).collect();
+        let previous_selection = self.preview_key;
         self.preview_key = selection(self.preview_key, &keys);
         if rows.is_empty() {
             self.watch = None;
@@ -1251,56 +1426,79 @@ impl App {
             });
             return;
         }
-        let mut open = None;
+        let navigation = std::mem::take(&mut self.navigation);
+        let index = keys
+            .iter()
+            .position(|k| Some(*k) == self.preview_key)
+            .unwrap_or(0)
+            .saturating_add_signed(navigation.rows)
+            .min(rows.len() - 1);
+        let selected = &rows[index];
+        self.preview_key = Some(selected.key);
+        // A refresh may have removed the highlighted session before Enter.
+        let mut open = (navigation.open
+            && (navigation.rows != 0 || previous_selection == self.preview_key))
+            .then(|| (selected.key.host, &selected.panes[0]));
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(4., 0.);
             ui.spacing_mut().button_padding.x = 8.;
             ui.horizontal(|ui| {
                 table_cells(ui, &self.prefs, None, false);
             });
-            ScrollArea::vertical()
+            let height = (ui.ctx().screen_rect().height() * 0.36).clamp(112., 432.);
+            let mut scroll = ScrollArea::vertical()
                 .id_salt("sessions")
-                .max_height((ui.ctx().screen_rect().height() * 0.36).clamp(112., 432.))
-                .show_rows(ui, 54., rows.len(), |ui, range| {
-                    for row in &rows[range] {
-                        let key = row.key;
-                        let pane = &row.panes[0];
-                        ui.push_id(key, |ui| {
-                            ui.horizontal(|ui| {
-                                let protected = self.protected(key);
-                                let response = table_cells(
-                                    ui,
-                                    &self.prefs,
-                                    Some((row, &self.servers[key.host], protected)),
-                                    self.preview_key == Some(key),
-                                );
-                                if response.clicked() {
-                                    self.preview_key = Some(key);
-                                }
-                                if response.double_clicked() {
-                                    open = Some((key.host, pane));
-                                }
-                                let star = if row.pinned {
-                                    Text::new("★").color(GOLD)
+                .max_height(height);
+            if navigation.rows != 0 {
+                let id = ui.make_persistent_id(egui::Id::new("sessions"));
+                let current = egui::scroll_area::State::load(ui.ctx(), id)
+                    .unwrap_or_default()
+                    .offset
+                    .y;
+                let top = index as f32 * 54.;
+                scroll =
+                    scroll.vertical_scroll_offset(current.clamp((top + 54. - height).max(0.), top));
+            }
+            scroll.show_rows(ui, 54., rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    let key = row.key;
+                    let pane = &row.panes[0];
+                    ui.push_id(key, |ui| {
+                        ui.horizontal(|ui| {
+                            let protected = self.protected(key);
+                            let response = table_cells(
+                                ui,
+                                &self.prefs,
+                                Some((row, &self.servers[key.host], protected)),
+                                self.preview_key == Some(key),
+                            );
+                            if response.clicked() {
+                                self.preview_key = Some(key);
+                            }
+                            if response.double_clicked() {
+                                open = Some((key.host, pane));
+                            }
+                            let star = if row.pinned {
+                                Text::new("★").color(GOLD)
+                            } else {
+                                Text::new("☆").color(DIM)
+                            };
+                            if ui
+                                .add_sized([36., 36.], egui::Button::new(star).frame(false))
+                                .on_hover_text(if row.pinned {
+                                    "Unpin session"
                                 } else {
-                                    Text::new("☆").color(DIM)
-                                };
-                                if ui
-                                    .add_sized([36., 36.], egui::Button::new(star).frame(false))
-                                    .on_hover_text(if row.pinned {
-                                        "Unpin session"
-                                    } else {
-                                        "Pin session"
-                                    })
-                                    .clicked()
-                                {
-                                    toggle(&mut self.servers[key.host].favorites, key.session);
-                                }
-                                self.session_actions(ui, key);
-                            })
-                        });
-                    }
-                });
+                                    "Pin session"
+                                })
+                                .clicked()
+                            {
+                                toggle(&mut self.servers[key.host].favorites, key.session);
+                            }
+                            self.session_actions(ui, key);
+                        })
+                    });
+                }
+            });
         });
         if let Some((id, pane)) = open {
             self.open_tab(id, pane, ui.ctx());
@@ -1357,6 +1555,7 @@ impl App {
         let mut disconnect = None;
         let mut edit = false;
         let mut reconcile = false;
+        let session_key = self.session_key();
         if let Some(id) = self.scope.host() {
             let s = &self.servers[id];
             ui.push_id(id,|ui|{
@@ -1390,20 +1589,34 @@ impl App {
                 if !hint.is_empty(){ui.label(hint);}
                 ui.horizontal_wrapped(|ui|{
                     if ui.add_enabled(!s.busy,egui::Button::new(if s.online(){"Refresh"}else{"Retry"})).clicked(){task=Some((id,Task::Refresh));}
-                    if s.online() && !s.busy && s.creation.is_none() && ui.button("+ Session").clicked(){self.create=Some(id);self.name.clear();}
+                    if s.online() && !s.busy && s.creation.is_none() && ui.button("+ Session").on_hover_text(format!("{}+Shift+{}",mini::OPEN_MOD,session_key)).clicked(){self.create=Some(id);self.name.clear();}
                     if ui.button("Disconnect").on_hover_text("Stop monitoring and detach embedded tabs").clicked(){disconnect=Some(id);}
 
                 });
                 if self.create==Some(id){
+                    if self.servers.iter().filter(|server| server.online()).count() > 1 {
+                        egui::ComboBox::from_id_salt("new-session-host").selected_text(self.prefs.host_label(&s.host)).show_ui(ui, |ui| {
+                            for (host, server) in self.servers.iter().enumerate().filter(|(_,server)| server.online() && server.creation.is_none()){
+                                if ui.selectable_label(host==id,self.prefs.host_label(&server.host)).clicked(){
+                                    self.scope=Scope::Host(host);
+                                    self.create=Some(host);
+                                }
+                            }
+                        });
+                    }
                     ui.horizontal_wrapped(|ui|{
-                        ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Session name (optional)").desired_width(205.));
+                        let field = ui.add(egui::TextEdit::singleline(&mut self.name).id(egui::Id::new("new-session-name")).hint_text("Session name (optional)").desired_width(205.));
+                        if field.gained_focus(){field.scroll_to_me(None);}
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let cancel = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
                         let name=self.name.trim();
                         let ok=name.is_empty()||(remote::valid(name)&&!name.contains('.'));
-                        if ui.add_enabled(ok && !s.busy && s.online() && s.creation.is_none(),primary("Create")).clicked(){
+                        let ready = ok && !s.busy && s.online() && s.creation.is_none() && self.create == Some(id);
+                        if ui.add_enabled(ready,primary("Create")).clicked() || (enter && ready && !cancel){
                             task=Some((id,if name.is_empty(){Task::Create(None)}else{Task::NewSession(name.into())}));
                             self.create=None;
                         }
-                        if ui.button("Cancel").clicked(){self.create=None;}
+                        if ui.button("Cancel").clicked() || cancel {self.create=None;}
                         if !ok{ui.colored_label(RED,"Use letters, digits, underscores or hyphens.");}
                     });
                 }
@@ -1512,13 +1725,205 @@ impl App {
         }
     }
 
+    pub(crate) fn session_key(&self) -> char {
+        // Preserve existing custom Mini, Pin and Back bindings.
+        ['N', 'T', 'S', 'A']
+            .into_iter()
+            .find(|k| !self.prefs.shortcuts.contains(k))
+            .unwrap()
+    }
+
+    pub(crate) fn close_key(&self) -> char {
+        ['W', 'D', 'K', 'X']
+            .into_iter()
+            .find(|k| !self.prefs.shortcuts.contains(k))
+            .unwrap()
+    }
+
+    // Intercept navigation before egui turns Tab and arrows into widget focus moves.
+    pub(crate) fn navigation_input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.navigation = Navigation::default();
+        if !input.focused
+            || self.mini.is_some()
+            || self.confirmation.is_some()
+            || self.host_drawer
+            || self.chooser_open
+            || ctx.memory(|m| m.any_popup_open())
+        {
+            return;
+        }
+        let dashboard = self.workspace.primary.is_none();
+        let table = dashboard
+            && !self.settings
+            && !self.adding
+            && self.create.is_none()
+            && !other_keyboard_focus(ctx);
+        let cycle = self.prefs.cycle_tabs
+            && !self.workspace.order.is_empty()
+            && (!dashboard || (!self.settings && !self.adding && self.create.is_none()));
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                physical_key,
+                modifiers,
+                pressed,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if cycle
+                && (*key == egui::Key::Tab || *physical_key == Some(egui::Key::Tab))
+                && modifiers.ctrl
+                && !modifiers.mac_cmd
+                && !modifiers.alt
+            {
+                if *pressed && !repeat {
+                    self.navigation.tabs += if modifiers.shift { -1 } else { 1 };
+                }
+                return false;
+            }
+            if table && modifiers.is_none() && *pressed {
+                match key {
+                    egui::Key::ArrowDown => self.navigation.rows += 1,
+                    egui::Key::ArrowUp => self.navigation.rows -= 1,
+                    egui::Key::Enter => self.navigation.open |= !repeat,
+                    _ => return true,
+                }
+                return false;
+            }
+            true
+        });
+    }
+
+    fn cycle_terminal(&mut self, ctx: &egui::Context, offset: isize) {
+        // Saved tabs keep their strip positions even when reopened out of order.
+        let mut keys = self.workspace.order.clone();
+        if keys.is_empty() {
+            return;
+        }
+        keys.sort_by_key(|&key| {
+            let saved = self.reference(key);
+            self.prefs
+                .tabs
+                .iter()
+                .position(|s| *s == saved)
+                .unwrap_or(usize::MAX)
+        });
+        let index = keys
+            .iter()
+            .position(|k| Some(*k) == self.workspace.focus)
+            .map(|i| i as isize)
+            .unwrap_or(if offset > 0 { -1 } else { 0 });
+        let next = keys[(index + offset).rem_euclid(keys.len() as isize) as usize];
+        if Some(next) == self.workspace.primary || Some(next) == self.workspace.secondary {
+            self.workspace.focus = Some(next);
+        } else {
+            self.workspace.open(next);
+        }
+        ctx.memory_mut(|m| m.request_focus(terminal_id()));
+    }
+
+    fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
+        let offset = std::mem::take(&mut self.navigation.tabs);
+        if offset != 0 && self.mini.is_none() {
+            self.cycle_terminal(ctx, offset);
+            return;
+        }
+        if self.confirmation.is_some()
+            || self.host_drawer
+            || self.chooser_open
+            || ctx.memory(|m| m.any_popup_open())
+            || other_keyboard_focus(ctx)
+        {
+            return;
+        }
+        let new_key = egui::Key::from_name(&self.session_key().to_string()).unwrap();
+        let mut new_session = false;
+        let close_key = egui::Key::from_name(&self.close_key().to_string()).unwrap();
+        let current = match &self.mini {
+            Some(mini) => mini.terminal,
+            None => self.workspace.focus,
+        };
+        let mut close = false;
+
+        ctx.input_mut(|i| {
+            if !i.focused {
+                return;
+            }
+            i.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if *key == new_key
+                    && modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)
+                {
+                    new_session |= !repeat;
+                } else if current.is_some()
+                    && *key == close_key
+                    && modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)
+                {
+                    close |= !repeat;
+                } else {
+                    return true;
+                }
+                false
+            });
+        });
+        if new_session {
+            if self.mini.is_some() {
+                self.resize(ctx);
+            }
+            let target = self
+                .workspace
+                .focus
+                .map(|k| k.host)
+                .or(self.scope.host())
+                .or_else(|| {
+                    self.servers
+                        .iter()
+                        .position(|s| s.online() && !s.busy && s.creation.is_none())
+                });
+            if self.create != target {
+                self.name.clear();
+            }
+            self.home(target);
+            if let Some(id) = target
+                .filter(|&id| self.servers[id].online() && self.servers[id].creation.is_none())
+            {
+                self.create = Some(id);
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("new-session-name")));
+            } else {
+                self.text =
+                    "Connect to a host and resolve any pending creation before starting a session."
+                        .into();
+            }
+        } else if close {
+            if let Some(key) = current {
+                if self.mini.is_some() {
+                    self.back_to_list(ctx);
+                }
+                self.detach(key);
+            }
+        }
+    }
+
     pub fn render(&mut self, ctx: &egui::Context) {
         self.window_shortcuts(ctx);
+        let before = self.workspace.focus;
+        self.workspace_shortcuts(ctx);
         if self.mini.is_some() {
             self.mini_view(ctx);
             return;
         }
-        let before = self.workspace.focus;
         let previous = self.terminal_layout.take();
         let opening = self.confirmation.is_none();
         let overlay_before = self.confirmation.is_some()
@@ -1565,7 +1970,7 @@ impl App {
                     );
                     ui.label(format!("{changes} changed"));
                     if theme::icon_button(ui, theme::Icon::Mini, "Mini")
-                        .on_hover_text(mini::MINI_KEYS)
+                        .on_hover_text(self.shortcut(0))
                         .clicked()
                     {
                         self.resize(ctx);
@@ -1755,6 +2160,71 @@ mod tests {
         assert!(terminal::command(&original, &pane).starts_with("ssh -tt "));
     }
 
+    #[test]
+    fn group_buttons_fit_sidebar_and_wide_form() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for width in [145., 178., 340.] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(width, 400.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ctx, |ui| {
+                        let bounds = ui.available_rect_before_wrap();
+                        let [connect, disconnect] = group_buttons(ui);
+                        let (a, b) = (connect.rect, disconnect.rect);
+                        assert!((a.width() - b.width()).abs() < 1.);
+                        assert!(a.height() >= 31. && b.height() >= 31.);
+                        assert!(a.left() >= bounds.left() - 1. && b.right() <= bounds.right() + 1.);
+                        if width < 246. {
+                            assert_eq!(a.left(), b.left());
+                            assert!((b.top() - a.bottom() - 6.).abs() < 1.);
+                        } else {
+                            assert_eq!(a.top(), b.top());
+                            assert!(b.left() > a.right());
+                        }
+                    });
+            });
+        }
+    }
+
+    #[test]
+    fn group_actions_reuse_live_connections_and_skip_unsaved_or_busy_hosts() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let a = fixture_host();
+        let b = Host {
+            socket: Some("other".into()),
+            ..a.clone()
+        };
+        let c = Host {
+            alias: "unsaved.invalid".into(),
+            ..a.clone()
+        };
+        let targets = [a.clone(), b.clone(), c];
+        app.prefs.remember(&a);
+        app.prefs.remember(&b);
+        app.group_action(&targets, true);
+        assert_eq!(app.servers.len(), 2);
+        app.servers[0].receive(vec![fixture_pane()], true);
+        app.servers[1].busy = true;
+        app.group_action(&targets, true);
+        assert_eq!(app.servers[0].panes.len(), 1);
+        app.group_action(&targets, false);
+        assert_eq!(app.servers[0].status, "Disconnected");
+        assert!(app.servers[1].busy);
+        assert_eq!(app.prefs.saved.len(), 2);
+        app.group_action(&targets, true);
+        assert_eq!(app.servers.len(), 2);
+        assert_eq!(app.servers[0].status, "Connecting");
+        assert!(!app.servers[0].paused);
+    }
+
     fn fixture_host() -> Host {
         Host {
             alias: "fixture.invalid".into(),
@@ -1775,6 +2245,7 @@ mod tests {
             activity: 0,
             title: "private".into(),
             command: "sh".into(),
+            work: Default::default(),
             event: String::new(),
         }
     }
@@ -2023,6 +2494,193 @@ mod tests {
         app.capture(&ctx);
         assert!(app.watch.is_none());
         assert_eq!(app.serial, 1);
+    }
+
+    fn shortcut_input(key: egui::Key, modifiers: egui::Modifiers) -> egui::RawInput {
+        egui::RawInput {
+            events: [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    modifiers,
+                    pressed,
+                    repeat: false,
+                })
+                .into(),
+            modifiers,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dashboard_keyboard_opens_highlighted_session_and_cycles_real_tabs() {
+        use egui::{Key as K, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let mut server = Server::new(fixture_host());
+        let panes: Vec<_> = (1..=12)
+            .map(|i| Pane {
+                session: i,
+                pane: i,
+                window: i,
+                title: format!("build-{i}"),
+                ..fixture_pane()
+            })
+            .collect();
+        let first = Key::of(0, &panes[0]);
+        let second = Key::of(0, &panes[1]);
+        server.receive(panes, true);
+        app.servers.push(server);
+        app.adding = false;
+        app.scope = Scope::Host(0);
+        for key in [first, second] {
+            app.tabs.insert(key, Tab::test_client(ctx.clone()));
+            app.workspace.remember(key);
+        }
+        let frame = |app: &mut App, mut raw: egui::RawInput| {
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1050., 610.),
+            ));
+            eframe::App::raw_input_hook(app, &ctx, &mut raw);
+            let _ = ctx.run(raw, |ctx| app.render(ctx));
+        };
+        frame(&mut app, Default::default());
+        assert_eq!(app.preview_key, Some(first));
+        for _ in 0..8 {
+            frame(&mut app, shortcut_input(K::ArrowDown, M::NONE));
+        }
+        assert_eq!(app.preview_key.unwrap().session, 9);
+        for _ in 0..7 {
+            frame(&mut app, shortcut_input(K::ArrowUp, M::NONE));
+        }
+        assert_eq!(app.preview_key, Some(second));
+        frame(&mut app, shortcut_input(K::Enter, M::NONE));
+        assert_eq!(app.workspace.focus, Some(second));
+        frame(&mut app, Default::default());
+        let ctrl = M::CTRL | M::COMMAND;
+        frame(&mut app, shortcut_input(K::Tab, ctrl));
+        assert_eq!(app.workspace.focus, Some(first));
+        frame(&mut app, shortcut_input(K::Tab, ctrl | M::SHIFT));
+        assert_eq!(app.workspace.focus, Some(second));
+        app.workspace.dashboard();
+        frame(&mut app, Default::default());
+        frame(&mut app, shortcut_input(K::Tab, ctrl));
+        assert_eq!(app.workspace.focus, Some(first));
+    }
+
+    #[test]
+    fn dashboard_navigation_respects_text_focus_and_overlays() {
+        use egui::{Key as K, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.adding = false;
+        let id = egui::Id::new("text-field");
+        ctx.memory_mut(|m| m.request_focus(id));
+        for key in [K::ArrowDown, K::ArrowUp, K::Enter] {
+            let mut raw = shortcut_input(key, M::NONE);
+            app.navigation_input(&ctx, &mut raw);
+            assert_eq!(raw.events.len(), 2);
+        }
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        app.host_drawer = true;
+        let mut raw = shortcut_input(K::Enter, M::NONE);
+        app.navigation_input(&ctx, &mut raw);
+        assert_eq!(raw.events.len(), 2);
+    }
+
+    #[test]
+    fn ctrl_tab_cycles_both_ways_and_leaves_shift_tab_for_agents() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.servers.push(Server::new(fixture_host()));
+        let a = Key::of(0, &fixture_pane());
+        let b = Key { session: 6, ..a };
+        let c = Key { session: 7, ..a };
+        app.prefs.tabs = vec![app.reference(b), app.reference(a)];
+        for k in [a, b, c] {
+            app.workspace.open(k);
+        }
+        use egui::Modifiers as M;
+        let ctrl = M::CTRL | M::COMMAND;
+        for (mods, expected) in [
+            (ctrl, b),
+            (ctrl, a),
+            (ctrl | M::SHIFT, b),
+            (ctrl | M::SHIFT, c),
+        ] {
+            let mut raw = shortcut_input(egui::Key::Tab, mods);
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+            let _ = ctx.run(raw, |ctx| {
+                app.workspace_shortcuts(ctx);
+                assert_eq!(app.workspace.focus, Some(expected));
+                assert!(!ctx.input(|i| i.key_pressed(egui::Key::Tab)));
+            });
+        }
+        for (enabled, mods) in [(true, M::SHIFT), (true, M::NONE), (false, ctrl)] {
+            app.prefs.cycle_tabs = enabled;
+            let mut raw = shortcut_input(egui::Key::Tab, mods);
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+            let _ = ctx.run(raw, |ctx| {
+                app.workspace_shortcuts(ctx);
+                assert_eq!(app.workspace.focus, Some(c));
+                assert!(ctx.input(|i| i.key_pressed(egui::Key::Tab)));
+            });
+        }
+    }
+
+    #[test]
+    fn close_shortcut_detaches_only_focused_split_and_preserves_ctrl_w() {
+        use egui::Modifiers as M;
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.servers.push(Server::new(fixture_host()));
+        let a = Key::of(0, &fixture_pane());
+        let b = Key { session: 6, ..a };
+        app.workspace.open(a);
+        app.workspace.split(b);
+        app.prefs.tabs = vec![app.reference(a), app.reference(b)];
+        let ctrl = M::CTRL | M::COMMAND;
+        let _ = ctx.run(shortcut_input(egui::Key::W, ctrl), |ctx| {
+            app.workspace_shortcuts(ctx);
+            assert!(ctx.input(|i| i.key_pressed(egui::Key::W)));
+            assert_eq!(app.workspace.focus, Some(b));
+        });
+        let _ = ctx.run(shortcut_input(egui::Key::W, ctrl | M::SHIFT), |ctx| {
+            app.workspace_shortcuts(ctx);
+            assert!(!ctx.input(|i| i.key_pressed(egui::Key::W)));
+        });
+        assert_eq!(app.workspace.focus, Some(a));
+        assert_eq!(app.workspace.order, vec![a]);
+        assert_eq!(app.prefs.tabs.len(), 1);
+        assert!(app.servers[0].pending.is_none());
+    }
+
+    #[test]
+    fn new_session_shortcut_expands_mini_and_focuses_form_on_current_host() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        for _ in 0..2 {
+            let mut s = Server::new(fixture_host());
+            s.status = "Online".into();
+            s.slot = app.servers.len();
+            app.servers.push(s);
+        }
+        app.scope = Scope::Host(1);
+        let _ = ctx.run(Default::default(), |ctx| app.resize(ctx));
+        let _ = ctx.run(
+            shortcut_input(
+                egui::Key::N,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            ),
+            |ctx| app.render(ctx),
+        );
+        assert!(app.mini.is_none());
+        assert_eq!(app.create, Some(1));
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("new-session-name"))));
+        assert!(app.servers.iter().all(|s| s.pending.is_none()));
+        app.prefs.shortcuts[0] = 'N';
+        assert_ne!(app.session_key(), 'N');
     }
 
     #[test]

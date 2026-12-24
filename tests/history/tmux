@@ -1,0 +1,9 @@
+#!/bin/sh
+# History fixture. Accept only a read of the attached session's active pane.
+case "$*" in
+    'display-message -p -t $0: #{pid}:#{start_time}:#{session_id}') printf '%s\n' '321:10:$0' ;;
+    'capture-pane -p -t $0: -S -1000')
+        awk 'BEGIN {for (i=1; i<=1000; i++) printf "%100d\n", i}'
+        printf 'last\007 line\n' ;;
+    *) exit 1 ;;
+esac

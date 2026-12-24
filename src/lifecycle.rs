@@ -82,6 +82,7 @@ mod tests {
             command: String::new(),
             activity: 0,
             attached: false,
+            work: Default::default(),
             event: String::new(),
         };
         assert!(matches_session(&saved, &host, &p));
@@ -134,6 +135,7 @@ mod tests {
             command: "private".into(),
             activity: 0,
             attached: false,
+            work: Default::default(),
             event: String::new(),
         };
         let ctx = eframe::egui::Context::default();

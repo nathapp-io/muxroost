@@ -59,6 +59,27 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.config/muxroost/v1/status.py\" claude idle </dev/null || true"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "elicitation_dialog|elicitation_url_dialog",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.config/muxroost/v1/status.py\" claude waiting </dev/null || true"
+          }
+        ]
+      }
     ]
   }
 }

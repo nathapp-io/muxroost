@@ -8,6 +8,9 @@ on:
       release_tag:
         type: string
         required: true
+      platform:
+        type: string
+        default: both
 permissions:
   contents: read
 jobs:
@@ -15,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out the exact event commit
@@ -41,9 +44,12 @@ jobs:
             echo "::error::Release tag must match Cargo.toml (v$version). Omit build metadata."
             exit 1
           fi
+      - name: Test release handling
+        if: runner.os == 'Linux'
+        run: bash tests/release.sh
       - name: Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libayatana-appindicator3-1 dbus-x11 tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool
       - name: macOS dependencies
         if: runner.os == 'macOS'
         run: command -v tmux || brew install tmux
@@ -51,8 +57,12 @@ jobs:
       - run: MUXROOST_DISPOSABLE=1 TMUX_TMPDIR="$(mktemp -d)" cargo test --all-targets --locked
       - run: python3 -B tests/hooks.py
       - run: node --check integrations/v1/muxroost.mjs
+      - run: node tests/opencode.mjs
       - run: sh tests/tmux.sh
       - run: cargo build --release --locked
+      - name: Exercise the tray process and X11 shortcuts on an isolated display
+        if: runner.os == 'Linux'
+        run: MUXROOST_TEST_XVFB=1 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 timeout 30 dbus-run-session -- xvfb-run -a python3 -B tests/desktop.py target/release/muxroost
       - name: Package desktop app
         run: sh scripts/package.sh
       - name: Check packaged Linux glibc requirements and open the desktop window
