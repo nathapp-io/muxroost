@@ -21,12 +21,19 @@ pub fn aliases() -> Vec<String> {
 fn parse_hosts(data: &str) -> Vec<String> {
     let mut result = Vec::new();
     for line in data.lines() {
-        let line = line.split('#').next().unwrap_or("").replace('=', " ");
-        let mut words = line.split_whitespace();
-        if words.next().is_some_and(|k| k.eq_ignore_ascii_case("host")) {
-            for name in words.filter(|n| valid(n)) {
-                result.push(name.to_owned());
-            }
+        let line = line.trim_start();
+        let Some(end) = line.find(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
+        if !line[..end].eq_ignore_ascii_case("host") {
+            continue;
+        }
+        // Strip the one optional separator only. Never suggest fragments of a
+        // quoted pattern or an option value as separate destinations.
+        let args = line[end..].trim_start();
+        let args = args.strip_prefix('=').unwrap_or(args);
+        if let Some(words) = shlex::split(args) {
+            result.extend(words.into_iter().filter(|name| valid(name)));
         }
     }
     result.sort_unstable();
@@ -36,16 +43,34 @@ fn parse_hosts(data: &str) -> Vec<String> {
 
 pub fn failure(stderr: &str, exit: Option<i32>) -> &'static str {
     let e = stderr.to_ascii_lowercase();
-    if e.contains("host key verification") || e.contains("identification has changed") {
+    if e.contains("host key verification")
+        || e.contains("identification has changed")
+        || e.contains("revoked host key")
+    {
         "SSH host key unverified"
-    } else if e.contains("permission denied") && exit == Some(255) {
+    } else if exit == Some(255)
+        && (e.trim() == "permission denied"
+            || e.contains("permission denied (")
+            || e.lines()
+                .any(|line| line.trim_end().ends_with("permission denied."))
+            || e.contains("too many authentication failures")
+            || e.contains("no supported authentication methods"))
+    {
         "SSH authentication failed"
+    } else if exit == Some(255)
+        && (e.contains("bad configuration option")
+            || e.contains("bad owner or permissions on")
+            || e.contains("terminating,") && e.contains("bad configuration options"))
+    {
+        "SSH configuration error"
     } else if e.contains("could not resolve hostname") {
         "Unknown SSH host"
     } else if e.contains("connection refused") {
         "SSH connection refused"
     } else if e.contains("timed out") {
         "SSH timed out"
+    } else if exit == Some(255) {
+        "SSH connection failed"
     } else if e.contains("no server running")
         || e.contains("no sessions")
         || (e.contains("connecting to") && e.contains("no such file"))
@@ -53,8 +78,6 @@ pub fn failure(stderr: &str, exit: Option<i32>) -> &'static str {
         "No server"
     } else if exit == Some(127) || (e.contains("tmux") && e.contains("not found")) {
         "Remote tmux not found"
-    } else if exit == Some(255) {
-        "SSH connection failed"
     } else {
         "Remote tmux command failed"
     }
@@ -64,6 +87,7 @@ pub fn hint(status: &str) -> &'static str {
     match status {
         "SSH host key unverified" => "Verify the server fingerprint in a trusted terminal before retrying.",
         "SSH authentication failed" => "Background checks cannot prompt for passwords. Check your SSH agent and key for this host.",
+        "SSH configuration error" => "Check SSH configuration and file permissions before retrying.",
         "Unknown SSH host" => "Check the alias in ~/.ssh/config or enter a hostname.",
         "SSH connection refused" => "Check the SSH port and whether the server accepts connections.",
         "Remote tmux not found" => "SSH reached the host. Run command -v tmux on the server. Install tmux if missing, or set tmux_path in the host config.",
@@ -85,6 +109,52 @@ mod tests {
             ["build", "web"]
         );
     }
+    #[test]
+    fn literal_aliases_do_not_leak_parts_of_an_invalid_pattern() {
+        assert_eq!(
+            parse_hosts(
+                r#"Host="build" 'qa' ok
+Host "not an alias" !prod *.lan
+Host odd=token
+ IdentityFile /private/key"#
+            ),
+            ["build", "ok", "qa"]
+        );
+    }
+
+    #[test]
+    fn permanent_login_errors_and_transient_transport_errors_are_distinct() {
+        for (stderr, expected) in [
+            (
+                "Received disconnect: Too many authentication failures",
+                "SSH authentication failed",
+            ),
+            (
+                "No supported authentication methods available",
+                "SSH authentication failed",
+            ),
+            (
+                "WARNING: REVOKED HOST KEY DETECTED!",
+                "SSH host key unverified",
+            ),
+            (
+                "Bad configuration option: Broken",
+                "SSH configuration error",
+            ),
+            (
+                "ssh: connect to host fixture: Network is unreachable",
+                "SSH connection failed",
+            ),
+            (
+                "Control socket connect(/tmp/ssh): Permission denied",
+                "SSH connection failed",
+            ),
+            ("proxy reported no sessions", "SSH connection failed"),
+        ] {
+            assert_eq!(failure(stderr, Some(255)), expected, "{stderr}");
+        }
+    }
+
     #[test]
     fn distinguish_ssh_from_tmux() {
         assert_eq!(
