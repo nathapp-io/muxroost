@@ -1214,9 +1214,19 @@ impl App {
                 ui.ctx().copy_text(w.snapshot.clone());
             }
             if ui.button("External").clicked()
-                && terminal::external(&self.servers[id].host, pane, &self.prefs.terminal).is_err()
+                && terminal::external(
+                    &self.servers[id].host,
+                    pane,
+                    &self.prefs.terminal,
+                    self.handoff_errors.0.clone(),
+                )
+                .is_err()
             {
-                self.text = "Check the external terminal in Settings or use Copy attach.".into();
+                self.text = terminal::HANDOFF_ERROR.into();
+            }
+            if ui.button("Copy attach").clicked() {
+                ui.ctx()
+                    .copy_text(terminal::command(&self.servers[id].host, pane));
             }
             open = ui
                 .add(primary("Open here"))
