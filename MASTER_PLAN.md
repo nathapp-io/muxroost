@@ -17,6 +17,8 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 
 ## 0.4.0 background monitoring
 
+Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.
+
 Simulated tmux inventories cover background task counts, linked panes and completion timing. Headless terminal tests cover mouse reporting, wheel scrollback and terminal navigation key forwarding at both viewport sizes. A mock host verifies the history identity guard and byte limit. Live checks remain open for SSH, tmux and agent-specific status displays.
 
 Linux startup now defers large and maximized window restoration until after the first paint. Headless tests cover command ordering. Verify visible startup on X11 with display scaling.

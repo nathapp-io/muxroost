@@ -2,11 +2,11 @@
 
 Monitor local and remote tmux sessions from a Linux or macOS desktop. Preview one pane live, attach in a terminal tab or your usual terminal, and keep watching other work from a compact pinned window.
 
-**0.4.0-preview.1** · [Published preview](https://github.com/nathapp-io/muxroost/releases/tag/v0.3.0-preview.1) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
+**0.4.0-preview.2 (unreleased)** · [Published preview](https://github.com/nathapp-io/muxroost/releases/tag/v0.4.0-preview.1) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
 
 ## Install the preview
 
-Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
+Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). Preview packages for Linux and macOS may appear at different times. For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
 
 ```sh
 sha256sum -c muxroost-Linux-x86_64.tar.gz.sha256

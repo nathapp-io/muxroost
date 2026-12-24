@@ -22,4 +22,16 @@ git tag -a "v$version" -m "MuxRoost $version" &&
 git push origin "refs/tags/v$version"
 ```
 
-Both Desktop jobs must pass. The publish job verifies both checksums and the tag commit, then creates a GitHub release with generated notes, Linux and macOS archives and their checksum files. Prereleases do not replace Latest. The macOS app is ad hoc signed and has no notarization. If a build fails, inspect the Actions logs and rerun transient failures. Use a new version and tag for source fixes.
+For a preview, the first passing platform creates the prerelease with its archive and checksum. The other platform adds its files when ready. Check the individual publish jobs even if the overall workflow fails. Prereleases leave Latest unchanged. The repository must allow assets to be added to published prereleases.
+
+For stable tags, both Desktop jobs must pass before the workflow publishes either package. Every publish job checks the archive checksums and confirms the tag still points to the tested commit. The macOS app is ad hoc signed and lacks notarization.
+
+### Retry one preview platform
+
+Rerun the failed job in Actions, or dispatch against the original preview tag. For example, after the updated workflow is on the default branch and included in the tag, run the following command.
+
+```sh
+gh workflow run release.yml --ref v0.4.0-preview.2 -f platform=macos
+```
+
+Use `platform=linux` for Linux. The workflow keeps existing assets and refuses to pair an existing checksum with a different archive. For source fixes, use a new version and tag. Run `bash tests/release.sh` on Linux to test publication with a simulated GitHub CLI.
