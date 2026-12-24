@@ -1,7 +1,11 @@
 #!/bin/sh
 set -eu
 name="muxroost-$(uname -s)-$(uname -m)"
-dir="dist/$name"
+mkdir -p dist
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+dir="$stage/$name"
 mkdir -p "$dir"
 cp target/release/muxroost README.md CHANGELOG.md MASTER_PLAN.md example.toml scripts/install.sh assets/muxroost.svg "$dir/"
 cp -R integrations "$dir/"
@@ -28,5 +32,5 @@ EOF
     codesign --force --sign - "$app"
     codesign --verify "$app"
 fi
-tar -czf "dist/$name.tar.gz" -C dist "$name"
+tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
 (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
