@@ -10,6 +10,15 @@
 
 @implementation MuxMenu
 - (void)choose:(NSMenuItem *)sender {
+    NSScreen *primary = NSScreen.screens.firstObject;
+    if ([sender.representedObject isEqualToString:@"recover"] && primary) {
+        // AppKit measures from the bottom. The window command uses top-left points.
+        NSRect area = primary.visibleFrame;
+        printf("recover/%d/%d/%d/%d\n", (int)NSMinX(area),
+               (int)(NSMaxY(primary.frame) - NSMaxY(area)),
+               (int)area.size.width, (int)area.size.height);
+        return;
+    }
     puts([sender.representedObject UTF8String]);
 }
 
