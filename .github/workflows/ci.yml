@@ -93,7 +93,7 @@ jobs:
         run: sh tests/package.sh
       - name: Check installed Linux desktop against 30 disposable panes
         if: runner.os == 'Linux'
-        run: LIBGL_ALWAYS_SOFTWARE=1 timeout 90 dbus-run-session -- xvfb-run -a sh tests/package.sh --desktop
+        run: LIBGL_ALWAYS_SOFTWARE=1 timeout 420 dbus-run-session -- xvfb-run -a sh tests/package.sh --desktop
       - name: Check Linux glibc requirements
         if: runner.os == 'Linux'
         shell: bash

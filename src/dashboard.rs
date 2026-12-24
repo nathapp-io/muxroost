@@ -200,11 +200,13 @@ fn toggle(set: &mut HashSet<u64>, id: u64) {
         set.insert(id);
     }
 }
-fn age(time: Instant) -> String {
+fn age(ctx: &egui::Context, time: Instant) -> String {
     let n = time.elapsed().as_secs();
     if n < 5 {
+        ctx.request_repaint_after(Duration::from_secs(5).saturating_sub(time.elapsed()));
         "now".into()
     } else if n < 60 {
+        ctx.request_repaint_after(Duration::from_secs(1));
         format!("{n}s ago")
     } else {
         format!("{}m ago", n / 60)
@@ -1201,7 +1203,7 @@ impl App {
                 if w.paused { "PAUSED" } else { "● LIVE" },
             );
             if let Some(t) = w.at {
-                ui.label(age(t));
+                ui.label(age(ui.ctx(), t));
             }
             if ui
                 .button(if w.paused { "Resume" } else { "Pause" })
@@ -1578,9 +1580,12 @@ impl App {
                     ui.colored_label(tone(&s.status),state);
                     if s.busy{ui.spinner();}
                     if let Some(retry) = s.retry_status(Instant::now()) {
+                        if !s.paused && s.pending.is_none() {
+                            ui.ctx().request_repaint_after(Duration::from_secs(1));
+                        }
                         ui.colored_label(GOLD, retry);
                     }
-                    if let Some(at)=s.last_seen{ui.colored_label(DIM,format!("Last sync {}",age(at)));}
+                    if let Some(at)=s.last_seen{ui.colored_label(DIM,format!("Last sync {}",age(ui.ctx(), at)));}
                 });
                 if s.creation.is_some() && !s.busy {
                     ui.colored_label(GOLD, "Creation unconfirmed. Killing and further creation are blocked.");
@@ -2514,6 +2519,40 @@ mod tests {
             inventory(&mut app, vec![p.clone()]);
             assert_eq!(app.servers[0].muted.contains(&p.session), !restart);
         }
+    }
+
+    #[test]
+    fn idle_dashboard_waits_for_the_next_visible_deadline() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let now = Instant::now();
+        let poll = Duration::from_secs(3);
+        app.add(fixture_host(), false);
+        let pane = fixture_pane();
+        app.servers[0].receive(vec![pane.clone()], true);
+        app.servers[0].next = now + poll;
+        assert_eq!(app.next_repaint(now, false), poll);
+
+        app.watch(0, pane);
+        let preview = Duration::from_secs(2);
+        app.watch.as_mut().unwrap().next = now + preview;
+        assert_eq!(app.next_repaint(now, false), preview);
+        assert_eq!(app.next_repaint(now, true), poll);
+        app.settings = true;
+        assert_eq!(app.next_repaint(now, false), poll);
+        app.settings = false;
+        app.watch.as_mut().unwrap().paused = true;
+        assert_eq!(app.next_repaint(now, false), poll);
+
+        app.servers[0].next = now;
+        assert_eq!(app.next_repaint(now, false), Duration::ZERO);
+        app.servers[0].pending = Some(
+            app.runtime
+                .spawn(std::future::pending::<()>())
+                .abort_handle(),
+        );
+        assert!(app.next_repaint(now, false) > poll);
+        app.disconnect(0);
+        assert!(app.next_repaint(now, false) > poll);
     }
 
     #[test]

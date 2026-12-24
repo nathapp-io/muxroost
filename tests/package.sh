@@ -42,5 +42,5 @@ if [ "${1:-}" = --desktop ]; then
     wm=$!
     trap 'kill "$wm" 2>/dev/null || true; rm -rf "$work"' EXIT
     timeout 10 sh -c 'until xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; do sleep 0.1; done'
-    python3 -B tests/soak.py "$binary" --seconds 10 --x11
+    python3 -B tests/soak.py "$binary" --seconds 300 --x11
 fi

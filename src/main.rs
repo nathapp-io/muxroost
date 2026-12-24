@@ -22,6 +22,9 @@ use std::{
 };
 use terminal::Tab;
 
+// A nonzero delay requests one egui frame and coalesces nearby replies.
+const REPLY_DELAY: Duration = Duration::from_millis(32);
+
 // Presence snapshots the opt-in at dispatch. Keep it through disconnects
 // and failed inventories, even when the worker never returns a reply.
 struct ProtectedCreation {
@@ -629,7 +632,7 @@ impl App {
                         rows,
                         message,
                     });
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(REPLY_DELAY);
                 })
                 .abort_handle(),
         );
@@ -704,7 +707,7 @@ impl App {
                 .spawn(async move {
                     let text = h.preview(&pane).await;
                     let _ = tx.send(Capture { token, text });
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(REPLY_DELAY);
                 })
                 .abort_handle(),
         );
@@ -870,14 +873,40 @@ impl App {
                 self.start(id, Task::Poll, ctx);
             }
         }
-        if self.mini.is_none()
+        if self.preview_visible(ctx.input(|i| i.viewport().minimized == Some(true))) {
+            self.capture(ctx);
+        }
+    }
+
+    fn preview_visible(&self, minimized: bool) -> bool {
+        self.mini.is_none()
             && self.workspace.primary.is_none()
             && !self.settings
             && !self.adding
-            && !ctx.input(|i| i.viewport().minimized == Some(true))
-        {
-            self.capture(ctx);
+            && !minimized
+    }
+
+    fn next_repaint(&self, now: Instant, minimized: bool) -> Duration {
+        // Keep checking for sleep/resume and asynchronous launcher errors even
+        // when all hosts are offline. Mini timers and terminal feedback tick faster.
+        let mut delay = if !minimized && (self.mini.is_some() || self.workspace.primary.is_some()) {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(5)
+        };
+        for server in &self.servers {
+            if !server.paused && server.pending.is_none() {
+                delay = delay.min(server.next.saturating_duration_since(now));
+            }
         }
+        if self.preview_visible(minimized) {
+            if let Some(w) = &self.watch {
+                if !w.paused && w.pending.is_none() {
+                    delay = delay.min(w.next.saturating_duration_since(now));
+                }
+            }
+        }
+        delay
     }
 }
 
@@ -897,13 +926,21 @@ impl eframe::App for App {
         eframe::set_value(storage, "prefs-v1", &self.snapshot());
     }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(500));
         // eframe shows the native window after painting its first frame.
         // Frame timing is absent until then, even on additional layout passes.
         self.restore_after_paint(ctx, frame.info().cpu_usage.is_some());
         self.sync(ctx);
         self.desktop_update(ctx);
         self.render(ctx);
+        // Rendering can select a new pane or reconnect a host. Schedule after
+        // those changes. egui subtracts one predicted frame from delayed requests.
+        let (minimized, frame_time) = ctx.input(|i| {
+            (
+                i.viewport().minimized == Some(true),
+                Duration::from_secs_f32(i.predicted_dt),
+            )
+        });
+        ctx.request_repaint_after(self.next_repaint(Instant::now(), minimized) + frame_time);
     }
 }
 // The builder hook runs after eframe has applied persisted window geometry.
