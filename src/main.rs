@@ -22,6 +22,9 @@ use std::{
 };
 use terminal::Tab;
 
+// A nonzero delay requests one egui frame and coalesces nearby replies.
+const REPLY_DELAY: Duration = Duration::from_millis(32);
+
 // Presence snapshots the opt-in at dispatch. Keep it through disconnects
 // and failed inventories, even when the worker never returns a reply.
 struct ProtectedCreation {
@@ -177,25 +180,41 @@ struct Reply {
     message: Option<String>,
 }
 struct Capture {
-    token: u64,
+    at: Instant,
     text: Result<String, String>,
 }
+
+// Only the current selection owns the receiver. Dropping it cancels the
+// in-flight command or sleep, and late replies cannot reach another pane.
+struct PreviewWorker {
+    latest: tokio::sync::watch::Receiver<Option<Capture>>,
+    job: tokio::task::AbortHandle,
+}
+
+impl Drop for PreviewWorker {
+    fn drop(&mut self) {
+        self.job.abort();
+    }
+}
+
+fn publish_preview(tx: &tokio::sync::watch::Sender<Option<Capture>>, capture: Capture) -> bool {
+    let changed = tx
+        .borrow()
+        .as_ref()
+        .is_none_or(|prev| prev.text != capture.text);
+    // Keep the timestamp fresh even if no frame is needed. Retain one sample.
+    tx.send_replace(Some(capture));
+    changed
+}
+
 struct Watch {
     id: usize,
     pane: Pane,
     snapshot: String,
     at: Option<Instant>,
-    next: Instant,
     paused: bool,
-    pending: Option<tokio::task::AbortHandle>,
+    worker: Option<PreviewWorker>,
     token: u64,
-}
-impl Drop for Watch {
-    fn drop(&mut self) {
-        if let Some(job) = self.pending.take() {
-            job.abort();
-        }
-    }
 }
 #[derive(Default)]
 struct Form {
@@ -215,8 +234,6 @@ struct App {
     runtime: tokio::runtime::Runtime,
     tx: mpsc::Sender<Reply>,
     rx: mpsc::Receiver<Reply>,
-    capture_tx: mpsc::Sender<Capture>,
-    capture_rx: mpsc::Receiver<Capture>,
     handoff_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
     watch: Option<Watch>,
     preview_key: Option<sessions::Key>,
@@ -279,7 +296,6 @@ impl App {
 
     fn empty(prefs: Preferences, aliases: Vec<String>, text: String) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (capture_tx, capture_rx) = mpsc::channel();
         Self {
             bridge: None,
             runtime: tokio::runtime::Builder::new_multi_thread()
@@ -289,8 +305,6 @@ impl App {
                 .unwrap(),
             tx,
             rx,
-            capture_tx,
-            capture_rx,
             handoff_errors: mpsc::channel(),
             watch: None,
             preview_key: None,
@@ -629,7 +643,7 @@ impl App {
                         rows,
                         message,
                     });
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(REPLY_DELAY);
                 })
                 .abort_handle(),
         );
@@ -653,13 +667,13 @@ impl App {
             pane,
             snapshot: String::new(),
             at: None,
-            next: Instant::now(),
             paused: false,
-            pending: None,
+            worker: None,
             token: self.serial,
         });
     }
-    fn capture(&mut self, ctx: &egui::Context) {
+
+    fn capture(&mut self) {
         if self
             .watch
             .as_ref()
@@ -669,45 +683,63 @@ impl App {
             return;
         }
         let Some(w) = self.watch.as_mut() else { return };
-        while let Ok(reply) = self.capture_rx.try_recv() {
-            if reply.token != w.token {
-                continue;
-            }
-            w.pending = None;
-            if w.paused {
-                continue;
-            }
-            match reply.text {
-                Ok(text) => {
-                    w.snapshot = text;
-                    w.at = Some(Instant::now());
-                }
-                Err(e) => {
-                    w.snapshot = format!("Preview unavailable. {}", e.lines().next().unwrap_or(""));
-                    w.at = None;
-                    w.paused = true;
-                }
-            }
-            w.next = Instant::now() + Duration::from_secs(2);
-        }
-        if w.pending.is_some() || w.paused || w.next > Instant::now() {
+        let Some(worker) = &mut w.worker else { return };
+        let latest = worker.latest.borrow_and_update();
+        if !latest.has_changed() {
             return;
         }
-        self.servers[w.id].changes.remove(&w.pane.window);
-        let h = self.servers[w.id].host.clone();
+        let Some(reply) = latest.as_ref() else { return };
+        match &reply.text {
+            Ok(text) => {
+                w.snapshot.clone_from(text);
+                w.at = Some(reply.at);
+                self.servers[w.id].changes.remove(&w.pane.window);
+            }
+            Err(e) => {
+                w.snapshot = format!("Preview unavailable. {}", e.lines().next().unwrap_or(""));
+                w.at = None;
+                w.paused = true;
+            }
+        }
+    }
+
+    fn update_preview_worker(&mut self, ctx: &egui::Context, minimized: bool) {
+        let visible = self.preview_visible(minimized);
+        let Some(w) = self.watch.as_mut() else { return };
+        if w.paused || !visible {
+            w.worker = None;
+            return;
+        }
+        if w.worker.is_some() {
+            return;
+        }
+        let host = self.servers[w.id].host.clone();
         let pane = w.pane.clone();
-        let tx = self.capture_tx.clone();
-        let token = w.token;
         let ctx = ctx.clone();
-        w.pending = Some(
-            self.runtime
-                .spawn(async move {
-                    let text = h.preview(&pane).await;
-                    let _ = tx.send(Capture { token, text });
-                    ctx.request_repaint();
-                })
-                .abort_handle(),
-        );
+        let (tx, latest) = tokio::sync::watch::channel(None);
+        let job = self
+            .runtime
+            .spawn(async move {
+                loop {
+                    let text = host.preview(&pane).await;
+                    let failed = text.is_err();
+                    if publish_preview(
+                        &tx,
+                        Capture {
+                            text,
+                            at: Instant::now(),
+                        },
+                    ) {
+                        ctx.request_repaint_after(REPLY_DELAY);
+                    }
+                    if failed {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            })
+            .abort_handle();
+        w.worker = Some(PreviewWorker { latest, job });
     }
 
     // On systems where Instant stops during suspend, a long sleep can leave
@@ -870,14 +902,31 @@ impl App {
                 self.start(id, Task::Poll, ctx);
             }
         }
-        if self.mini.is_none()
+        self.capture();
+    }
+
+    fn preview_visible(&self, minimized: bool) -> bool {
+        self.mini.is_none()
             && self.workspace.primary.is_none()
             && !self.settings
             && !self.adding
-            && !ctx.input(|i| i.viewport().minimized == Some(true))
-        {
-            self.capture(ctx);
+            && !minimized
+    }
+
+    fn next_repaint(&self, now: Instant, minimized: bool) -> Duration {
+        // Keep checking for sleep/resume and asynchronous launcher errors even
+        // when all hosts are offline. Mini timers and terminal feedback tick faster.
+        let mut delay = if !minimized && (self.mini.is_some() || self.workspace.primary.is_some()) {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(5)
+        };
+        for server in &self.servers {
+            if !server.paused && server.pending.is_none() {
+                delay = delay.min(server.next.saturating_duration_since(now));
+            }
         }
+        delay
     }
 }
 
@@ -897,13 +946,22 @@ impl eframe::App for App {
         eframe::set_value(storage, "prefs-v1", &self.snapshot());
     }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(500));
         // eframe shows the native window after painting its first frame.
         // Frame timing is absent until then, even on additional layout passes.
         self.restore_after_paint(ctx, frame.info().cpu_usage.is_some());
         self.sync(ctx);
         self.desktop_update(ctx);
         self.render(ctx);
+        // Rendering can select a new pane or reconnect a host. Schedule after
+        // those changes. egui subtracts one predicted frame from delayed requests.
+        let (minimized, frame_time) = ctx.input(|i| {
+            (
+                i.viewport().minimized == Some(true),
+                Duration::from_secs_f32(i.predicted_dt),
+            )
+        });
+        self.update_preview_worker(ctx, minimized);
+        ctx.request_repaint_after(self.next_repaint(Instant::now(), minimized) + frame_time);
     }
 }
 // The builder hook runs after eframe has applied persisted window geometry.
