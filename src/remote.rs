@@ -649,6 +649,8 @@ mod tests {
                 "idle:claude-auto",
                 "idle:claude-auto",
                 "background:claude-auto",
+                "background:claude-auto",
+                "background:claude-auto",
                 "background:claude-auto"
             ]
         );
@@ -668,6 +670,8 @@ mod tests {
         assert_eq!(panes[35].work, Work::default());
         assert_eq!(panes[36].work.label(), "1 shell");
         assert_eq!(panes[37].work.label(), "1 subagent");
+        assert_eq!(panes[38].work.label(), "1 shell");
+        assert_eq!(panes[39].work.label(), "2 shells");
         assert_eq!(panes[4].source(), Some("nax"));
         assert_eq!(panes[7].status_source(), "Claude Code");
         assert_eq!(panes[0].status_source(), "Codex · detected");
