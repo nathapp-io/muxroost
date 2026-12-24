@@ -1163,6 +1163,7 @@ mod tests {
             &executable,
             r#"#!/bin/sh
 dir=${0%/*}
+if [ "$1" = -u ]; then shift; fi
 echo "$1" >> "$dir/requests"
 case "$1" in
     new-session) exit 0 ;; # committed, but no acknowledgement arrived

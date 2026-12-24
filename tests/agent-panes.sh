@@ -9,6 +9,8 @@ ps() {
 }
 
 fixture() {
+    [ "$1" = -u ] || return 1
+    shift
     if [ "$1" = list-panes ]; then
         for pair in 1:codex 2:claude 3:bun 4:node 5:bun 6:node 7:bash 8:codex 9:claude 10:nax 11:codex 12:claude 13:nax 14:codex 15:codex 16:claude 17:codex 18:nax 19:codex 20:bash 21:nax 22:claude 23:codex 24:claude 25:codex 26:nax 27:claude 28:nax 29:nax 30:codex 31:claude 32:claude 33:claude 34:claude 35:claude 36:claude 37:claude 38:claude; do
             id=${pair%:*}

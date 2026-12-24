@@ -1,6 +1,7 @@
 # Run on the tmux host. Only inventory and fixed status tokens leave this script.
 # Rust supplies the validated tmux command and the inventory format.
-mux() { __TMUX__ "$@"; }
+# Preserve tab separators and UTF-8 names even on hosts with a C locale.
+mux() { __TMUX__ -u "$@"; }
 
 # Node/Bun wrappers hide the agent name in pane_current_command. Check the
 # foreground script on this tty only. Never print arguments or evaluate them.
