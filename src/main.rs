@@ -558,6 +558,18 @@ impl App {
             return;
         }
         let creating = matches!(&task, Task::Create(None) | Task::NewSession(_));
+        let expected = s.panes.first().map(|pane| (pane.server, pane.started));
+        if creating && (s.paused || !s.online() || (expected.is_none() && s.status != "No server"))
+        {
+            self.text = "Refresh this host before creating a session.".into();
+            return;
+        }
+        if let Task::Create(Some(pane)) = &task {
+            if s.paused || !s.online() || !s.panes.iter().any(|live| live.same(pane)) {
+                self.text = "Refresh this host before creating a window.".into();
+                return;
+            }
+        }
         if s.creation.is_some() && (creating || matches!(&task, Task::Kill(_))) {
             return;
         }
@@ -586,30 +598,25 @@ impl App {
                         "Creation"
                     };
                     let outcome = match task {
-                        Task::Kill(p) => Some(h.kill_session(&p).await),
-                        Task::Poll | Task::Refresh => None,
-                        Task::Create(Some(p)) => Some(h.window(&p).await),
-                        Task::Create(None) => Some(h.create_session(None).await),
-                        Task::NewSession(name) => Some(h.create_session(Some(&name)).await),
+                        Task::Kill(p) => h.kill_session(&p).await.map(|_| None),
+                        Task::Poll | Task::Refresh => Ok(None),
+                        Task::Create(Some(p)) => h.window(&p).await.map(|_| None),
+                        Task::Create(None) => h.create_session(id, None, expected).await.map(Some),
+                        Task::NewSession(name) => {
+                            h.create_session(id, Some(&name), expected).await.map(Some)
+                        }
                     };
-                    let created = if creating {
-                        outcome
-                            .as_ref()
-                            .and_then(|result| result.as_ref().ok())
-                            .and_then(|output| lifecycle::created_key(id, output))
-                    } else {
-                        None
+                    let (created, message) = match outcome {
+                        Ok(key) => (key, None),
+                        Err(error) => (
+                            None,
+                            Some(format!(
+                                "{operation} unconfirmed. Check the list before retrying. {}",
+                                error.lines().next().unwrap_or("")
+                            )),
+                        ),
                     };
-                    let message = outcome.and_then(|result| result.err()).map(|e| {
-                        format!(
-                            "{operation} unconfirmed. Check the list before retrying. {}",
-                            e.lines().next().unwrap_or("")
-                        )
-                    });
-                    let message = message.or_else(|| {
-                        (creating && created.is_none())
-                            .then(|| "Creation unconfirmed. Check the list before retrying.".into())
-                    });
+                    // Even after a lost reply, only read inventory. Never replay a write.
                     let rows = h.list().await;
                     let _ = tx.send(Reply {
                         id,
@@ -1132,6 +1139,58 @@ mod tests {
             &pending,
         );
         assert_eq!(pending.take(), Some(([1280., 800.], false)));
+    }
+
+    #[test]
+    fn lost_creation_reply_only_refreshes_inventory() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = std::env::temp_dir().join(format!("muxroost-write-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let executable = root.join("tmux");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+dir=${0%/*}
+echo "$1" >> "$dir/requests"
+case "$1" in
+    new-session) exit 0 ;; # committed, but no acknowledgement arrived
+    list-panes) echo '/dev/pts/1|0|%3|bash||321 $0 @1 %3 10 20 0  bash created' ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(
+            Host {
+                alias: ":local".into(),
+                socket: None,
+                port: None,
+                tmux_path: Some(executable.to_str().unwrap().into()),
+            },
+            false,
+        );
+        app.servers[0].status = "No server".into();
+        // Off by default. Even without creation protection, never replay the write.
+        for task in [Task::NewSession("created".into()), Task::Poll] {
+            app.start(0, task, &ctx);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.servers[0].pending.is_some() {
+                app.sync(&ctx);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let requests = fs::read_to_string(root.join("requests")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(requests, "new-session\nlist-panes\nlist-panes\n");
+        assert!(app.text.contains("Creation unconfirmed"));
+        assert_eq!(app.servers[0].panes[0].title, "created");
+        app.disconnect(0);
+        app.start(0, Task::Create(None), &ctx);
+        assert!(app.servers[0].pending.is_none());
     }
 
     #[test]
