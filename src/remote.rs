@@ -17,6 +17,34 @@ pub struct Host {
     pub tmux_path: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Work {
+    pub agents: usize,
+    pub shells: usize,
+    pub tasks: usize,
+}
+
+impl Work {
+    pub fn add(&mut self, other: Self) {
+        self.agents += other.agents;
+        self.shells += other.shells;
+        self.tasks += other.tasks;
+    }
+
+    pub fn label(self) -> String {
+        [
+            (self.agents, "subagent"),
+            (self.shells, "shell"),
+            (self.tasks, "task"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, name)| format!("{count} {name}{}", if count == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pane {
     pub server: u64,
@@ -29,6 +57,7 @@ pub struct Pane {
     pub pane: u64,
     pub title: String,
     pub event: String,
+    pub work: Work,
 }
 
 impl Pane {
@@ -48,7 +77,36 @@ impl Pane {
         )
     }
 
+    pub fn source(&self) -> Option<&'static str> {
+        if self.state().is_empty() {
+            return None;
+        }
+        let (agent, timestamp) = self.event.split_once(':')?.1.split_once('-')?;
+        if timestamp != "auto" && !(agent == "nax" && timestamp == "run-auto") {
+            timestamp.parse::<u64>().ok()?;
+        }
+        match agent {
+            "claude" => Some("Claude Code"),
+            "codex" => Some("Codex"),
+            "nax" => Some("nax"),
+            "opencode" => Some("OpenCode"),
+            _ => None,
+        }
+    }
+
+    pub fn status_source(&self) -> String {
+        let name = self.source().unwrap_or("Pane event");
+        if self.event.ends_with("-auto") {
+            format!("{name} · detected")
+        } else {
+            name.into()
+        }
+    }
+
     pub fn agent(&self) -> &str {
+        if let Some(agent) = self.source() {
+            return agent;
+        }
         let name = self.command.rsplit('/').next().unwrap_or("");
         match name {
             "claude" => "Claude Code",
@@ -59,11 +117,10 @@ impl Pane {
     }
     pub fn state(&self) -> &str {
         match self.event.split_once(':') {
-            Some((state @ ("working" | "waiting" | "done" | "idle" | "error"), id))
-                if valid(id) =>
-            {
-                state
-            }
+            Some((
+                state @ ("working" | "background" | "waiting" | "done" | "idle" | "error"),
+                id,
+            )) if valid(id) => state,
             _ => "",
         }
     }
@@ -147,6 +204,7 @@ fn parse(line: &str) -> Option<Pane> {
         started: fields.next()?.parse().ok()?,
         activity: fields.next()?.parse().ok()?,
         attached: fields.next()?.parse::<u32>().ok()? > 0,
+        work: Default::default(),
         event: fields.next()?.chars().take(150).collect(),
         command: fields
             .next()?
@@ -163,7 +221,42 @@ fn parse(line: &str) -> Option<Pane> {
     })
 }
 
-pub const LIST: &str = "list-panes -a -F '#{pid} #{session_id} #{window_id} #{pane_id} #{start_time} #{window_activity} #{session_attached} #{@muxroost} #{pane_current_command} #{session_name}'";
+const INVENTORY: &str = "#{pane_tty}|#{pane_dead}|#{pane_id}|#{pane_current_command}|#{@muxroost}|#{pid} #{session_id} #{window_id} #{pane_id} #{start_time} #{window_activity} #{session_attached} #{@muxroost} #{pane_current_command} #{session_name}";
+
+fn inventory_script(base: &str) -> String {
+    let script = include_str!("detect.sh")
+        .replace("__FORMAT__", INVENTORY)
+        // The classifier is embedded in a single-quoted awk argument.
+        .replace(
+            "__CLASSIFIER__",
+            &include_str!("detect.awk").replace('\'', "'\\''"),
+        )
+        .replace("__TMUX__", base);
+    format!("sh -c '{}'", script.replace('\'', "'\\''"))
+}
+
+fn parse_sample(line: &str) -> Option<Pane> {
+    let (sample, row) = line.split_once('|')?;
+    let mut pane = parse(row)?;
+    let mut parts = sample.split(',');
+    let event = parts.next()?;
+    if pane.event.is_empty() && event.ends_with("-auto") && event.len() < 32 {
+        pane.event = event.to_owned();
+        let mut count = || {
+            parts
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| *n <= 999)
+                .unwrap_or(0)
+        };
+        pane.work = Work {
+            agents: count(),
+            shells: count(),
+            tasks: count(),
+        };
+    }
+    Some(pane)
+}
 
 // Set PATH only on the remote command. Preserve the user's search order and
 // never source an interactive profile or retry a mutating tmux command.
@@ -292,6 +385,22 @@ impl Host {
         }
     }
 
+    // The session may have switched windows since attach. Resolve the active
+    // pane now, using the same server/session guard as the interactive client.
+    pub(crate) async fn history(&self, pane: &Pane) -> Result<Vec<String>, String> {
+        let script = format!(
+            "{} && {} capture-pane -p -t '${}:' -S -1000 | tail -c 65536",
+            self.guard(pane),
+            self.base(),
+            pane.session
+        );
+        let output = self.execute_raw("ssh", &script).await?;
+        Ok(output
+            .lines()
+            .map(|s| s.chars().filter(|c| !c.is_control()).collect())
+            .collect())
+    }
+
     pub async fn preview(&self, p: &Pane) -> Result<String, String> {
         let output = self
             .execute_raw(
@@ -409,12 +518,14 @@ impl Host {
     }
 
     pub async fn list(&self) -> Result<Vec<Pane>, String> {
-        let data = self.run(LIST).await?;
+        let data = self
+            .execute_raw("ssh", &inventory_script(&self.base()))
+            .await?;
         if data.trim().is_empty() {
             return Err("Unexpected inventory".into());
         }
         data.lines()
-            .map(|l| parse(l).ok_or_else(|| "Unexpected inventory".to_string()))
+            .map(|l| parse_sample(l).ok_or_else(|| "Unexpected inventory".to_string()))
             .collect()
     }
 }
@@ -422,6 +533,109 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_classifies_visible_prompts_without_returning_content() {
+        let script = inventory_script("fixture");
+        let fixture = include_str!("../tests/agent-panes.sh");
+        // Define the mock host commands inside the same POSIX shell.
+        let script = script.replacen(
+            "sh -c '",
+            &format!("sh -c '{}\n", fixture.replace('\'', "'\\''")),
+            1,
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("exec 3>&2; {script}")])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+        let inventory = String::from_utf8(out.stdout).unwrap();
+        assert!(!inventory.contains("private"));
+        let panes: Vec<_> = inventory
+            .lines()
+            .map(|s| parse_sample(s).unwrap())
+            .collect();
+        assert!(panes.iter().all(|p| p.title == "dev|test"));
+        assert_eq!(
+            panes.iter().map(|p| p.event.as_str()).collect::<Vec<_>>(),
+            [
+                "working:codex-auto",
+                "waiting:claude-auto",
+                "idle:nax-auto",
+                "",
+                "working:nax-run-auto",
+                "",
+                "",
+                "idle:claude-123",
+                "idle:claude-auto",
+                "waiting:nax-auto",
+                "waiting:codex-auto",
+                "error:claude-auto",
+                "working:nax-auto",
+                "idle:codex-auto",
+                "",
+                "working:claude-auto",
+                "error:codex-auto",
+                "waiting:nax-auto",
+                "",
+                "",
+                "background:nax-auto",
+                "background:claude-auto",
+                "background:codex-auto",
+                "waiting:claude-auto",
+                "working:codex-auto",
+                "error:nax-auto",
+                "idle:claude-auto",
+                "background:nax-auto",
+                "background:nax-auto",
+                "background:codex-auto",
+                "background:claude-auto",
+                "background:claude-auto",
+                "background:claude-auto",
+                "idle:claude-auto",
+                "idle:claude-auto",
+                "idle:claude-auto",
+                "background:claude-auto",
+                "background:claude-auto"
+            ]
+        );
+        assert_eq!(panes[20].work.label(), "2 subagents · 1 shell");
+        assert_eq!(panes[21].work.label(), "2 tasks");
+        assert_eq!(panes[22].work.label(), "1 shell");
+        assert_eq!(panes[23].work.label(), "2 subagents · 1 task");
+        assert_eq!(panes[24].work.label(), "2 subagents");
+        assert_eq!(panes[27].work.label(), "3 shells · 1 task");
+        assert_eq!(panes[28].work.label(), "2 subagents · 4 tasks");
+        assert_eq!(panes[29].work.label(), "2 subagents · 1 shell");
+        assert_eq!(panes[30].work.label(), "1 subagent");
+        assert_eq!(panes[31].work.label(), "3 subagents");
+        assert_eq!(panes[32].work.label(), "2 subagents");
+        assert_eq!(panes[33].work, Work::default());
+        assert_eq!(panes[34].work, Work::default());
+        assert_eq!(panes[35].work, Work::default());
+        assert_eq!(panes[36].work.label(), "1 shell");
+        assert_eq!(panes[37].work.label(), "1 subagent");
+        assert_eq!(panes[4].source(), Some("nax"));
+        assert_eq!(panes[7].status_source(), "Claude Code");
+        assert_eq!(panes[0].status_source(), "Codex · detected");
+    }
+
+    #[tokio::test]
+    async fn history_reads_only_the_current_session_and_bounds_the_snapshot() {
+        let host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: None,
+            tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
+        };
+        let mut pane = parse("321 $0 @1 %3 10 20 0  bash test").unwrap();
+        let lines = host.history(&pane).await.unwrap();
+        assert_eq!(lines.last().unwrap(), "last line");
+        assert!(lines.len() > 600 && lines.len() < 700);
+        pane.started += 1;
+        assert!(host.history(&pane).await.is_err());
+    }
+
     #[test]
     fn resolve_tmux_without_interactive_profiles() {
         let mut h = Host {
@@ -517,15 +731,24 @@ async fn background_probe() {
         socket: None,
         tmux_path: None,
     };
-    let rows = host.execute(fixture, LIST).await.unwrap();
-    assert_eq!(parse(rows.trim()).unwrap().pane, 3);
+    let rows = host
+        .execute_raw(fixture, &inventory_script(&host.base()))
+        .await
+        .unwrap();
+    assert_eq!(parse_sample(rows.trim()).unwrap().pane, 3);
     test.alias = "dev@fixture".into();
     test.port = std::num::NonZeroU16::new(2222);
-    let rows = test.execute(fixture, LIST).await.unwrap();
-    assert_eq!(parse(rows.trim()).unwrap().pane, 4);
+    let rows = test
+        .execute_raw(fixture, &inventory_script(&test.base()))
+        .await
+        .unwrap();
+    assert_eq!(parse_sample(rows.trim()).unwrap().pane, 4);
     test.port = None;
     test.alias = "offline".into();
-    let err = test.execute(fixture, LIST).await.unwrap_err();
+    let err = test
+        .execute_raw(fixture, &inventory_script(&test.base()))
+        .await
+        .unwrap_err();
     assert!(err.starts_with("Unknown SSH host\n") && err.contains("Could not resolve hostname"));
 }
 
@@ -557,6 +780,8 @@ async fn disposable_local_server() {
     let rows = host.list().await.unwrap();
     assert_eq!(rows.len(), 30);
     assert!(host.preview(&pane).await.unwrap().contains("sample"));
+    let history = host.history(&pane).await.unwrap();
+    assert!(!history.is_empty());
     host.run("new-session -d -s other").await.unwrap();
     host.run("link-window -s 'service one:0' -t other:1")
         .await

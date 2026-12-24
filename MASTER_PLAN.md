@@ -15,9 +15,27 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | Six GitHub milestones, nine feature issues and #1 release checklist | Created and assigned |
 
+## 0.4.0 background monitoring
+
+Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.
+
+Simulated tmux inventories cover background task counts, linked panes and completion timing. Headless terminal tests cover mouse reporting, wheel scrollback and terminal navigation key forwarding at both viewport sizes. A mock host verifies the history identity guard and byte limit. Live checks remain open for SSH, tmux and agent-specific status displays.
+
+Linux startup now defers large and maximized window restoration until after the first paint. Headless tests cover command ordering. Verify visible startup on X11 with display scaling.
+
+Headless tests cover Mini position requests, expanded size recovery, tab cycling and the new-session shortcut. Verify placement and tab close control sizing on a physical desktop.
+
+Codex, Claude Code and nax status detection now runs on the tmux host during polling. Simulated inventories cover foreground wrappers, visible prompts, fallback, event precedence and batch completion. Real turns over SSH and macOS process matching still need verification.
+
+Headless tests cover Mini elapsed time, reuse of open terminals and rejection of outdated notification targets with the tray disabled. Verify actual notification clicks on Linux and the bundled macOS app.
+
+Preview candidate 0.4.0-preview.1 includes a tray and menu bar, agent event sources, opt-in global shortcuts, saved group actions, configurable shortcut letters and notification preferences. Desktop integration runs in a child process with a private pipe. Closing the main app still quits. No desktop helper is installed on remote hosts.
+
+Check registration, conflicts, minimize and restore on X11, portal consent on Wayland and Control+Option shortcuts on macOS. Test a live turn in each agent, including permission prompts, errors and muted sessions. Confirm group disconnect preserves tmux jobs.
+
 ## 0.3.0 redesign and terminal workspace
 
-**Phases 1–5 implemented. Linux x86_64 builds successfully. Desktop and macOS verification remain open.** Use the [interactive mockup](mockups/muxroost.html) for visual hierarchy and interactions. Follow the [implementation plan for phases 1–5](docs/superpowers/plans/2026-12-23-muxroost-redesign.md) in order. The mockup simulates hosts and restarts. Native behavior takes precedence over demo data.
+**Phases 1–5 shipped in [0.3.0-preview.1](https://github.com/nathapp-io/muxroost/releases/tag/v0.3.0-preview.1). [Linux and macOS CI](https://github.com/nathapp-io/muxroost/actions/runs/51340928124) passed 52 tests each. Physical acceptance remains open.** Use the [interactive mockup](mockups/muxroost.html) for visual hierarchy and interactions. Follow the [implementation plan for phases 1–5](docs/superpowers/plans/2026-12-23-muxroost-redesign.md) in order. The mockup simulates hosts and restarts. Native behavior takes precedence over demo data.
 
 | Phase | Deliverable | Acceptance |
 |---|---|---|
@@ -65,7 +83,7 @@ The P0–P5 milestones below track release evidence separately from the redesign
 | P2 Sessions | [#6](https://github.com/nathapp-io/muxroost/issues/6) | Detached session and window creation | Validate races on remote restart and lost replies |
 | P3 Terminals | [#7](https://github.com/nathapp-io/muxroost/issues/7) | External adapters and copy attach | Verify desktop launch, shared connections and quit behavior |
 | P3 Terminals | [#8](https://github.com/nathapp-io/muxroost/issues/8) | Embedded PTY tabs, resize, scrollback, basic input | Check editors, wide characters, keyboard shortcuts, disconnect and tab cleanup |
-| P4 Alerts | [#9](https://github.com/nathapp-io/muxroost/issues/9) | Optional pane events, quiet setting, generic notifications | Versioned OpenCode, Codex and Claude Code adapters, per-session mute and cooldown |
+| P4 Alerts | [#9](https://github.com/nathapp-io/muxroost/issues/9) | Optional pane events, quiet setting, agent and session notifications | Versioned OpenCode, Codex and Claude Code adapters, per-session mute and cooldown |
 | P5 Distribution | [#10](https://github.com/nathapp-io/muxroost/issues/10) | CI build matrix and preview archives | Clean installations, dependency lock, signing decision, performance and soak evidence |
 
 ## Architecture record
@@ -76,7 +94,7 @@ This consolidates the earlier monitoring plan and SSH proposal. SSH and both ter
 2. **Transport** — System OpenSSH uses existing trusted config. TOML holds aliases, optional tmux socket names and the Linux terminal executable. Use non-interactive inventory, no automatic trust changes, SSH agent forwarding disabled during polling and bounded subprocess reads. Interactive SSH uses a separate PTY.
 3. **Identity** — Track host, socket, server PID, session, window and pane IDs. Check identity before actions. The guarded commands check the server start time and PID on the destination. Treat untrusted names as display data.
 4. **Interaction** — portable-pty plus vt100 provides the first embedded screen. Evaluate alacritty_terminal if editor and Unicode tests expose gaps. No transcript persistence or remote clipboard control. External sessions launch through Terminal.app or a configured Linux executable.
-5. **Evidence** — `@muxroost` is an optional pane option with `working`, `waiting`, `done`, `idle` or `error` followed by a colon and event ID. Polling can miss short events. Require explicit lifecycle evidence from future adapters and never infer success from output. Keep notifications generic.
+5. **Evidence** — `@muxroost` is an optional pane option with `working`, `waiting`, `done`, `idle` or `error` followed by a colon and event ID. Polling can miss short events. Require explicit lifecycle evidence from future adapters and never infer success from output. Include the agent and session name in alerts. Omit terminal content and connection details.
 
 ## Release evidence
 

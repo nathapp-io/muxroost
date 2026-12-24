@@ -1,3 +1,4 @@
+mod scrollback;
 use crate::remote::{Host, Pane};
 use eframe::egui::{self, Event, Key};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -49,12 +50,15 @@ fn encode_key(key: Key, modifiers: egui::Modifiers) -> Option<Vec<u8>> {
             Key::F11 => "\x1b[23~",
             Key::F12 => "\x1b[24~",
             Key::Enter => "\r",
+            Key::Tab if modifiers.shift => "\x1b[Z",
             Key::Tab => "\t",
             Key::Backspace => "\x7f",
             Key::Escape => "\x1b",
             Key::Home => "\x1b[H",
             Key::End => "\x1b[F",
             Key::Delete => "\x1b[3~",
+            Key::PageUp if modifiers.shift => "\x1b[5;2~",
+            Key::PageDown if modifiers.shift => "\x1b[6;2~",
             Key::PageUp => "\x1b[5~",
             Key::PageDown => "\x1b[6~",
             _ => return None,
@@ -226,7 +230,7 @@ pub struct Tab {
     size: PtySize,
     pub closed: bool,
     paste: Option<String>,
-    scroll: usize,
+    scroll: scrollback::Scrollback,
     selection: Selection,
     selected_text: String,
     copied_until: Option<std::time::Instant>,
@@ -239,10 +243,18 @@ impl Drop for Tab {
     }
 }
 impl Tab {
-    pub fn open(name: String, h: &Host, p: &Pane, ctx: egui::Context) -> Option<Self> {
+    pub fn open(
+        name: String,
+        h: &Host,
+        p: &Pane,
+        ctx: egui::Context,
+        runtime: tokio::runtime::Handle,
+    ) -> Option<Self> {
         let mut cmd = CommandBuilder::new(program(h));
         cmd.args(args(h, p));
-        Self::spawn(name, cmd, ctx)
+        let mut tab = Self::spawn(name, cmd, ctx)?;
+        tab.scroll.connect(h, p, runtime);
+        Some(tab)
     }
 
     #[cfg(test)]
@@ -295,7 +307,7 @@ impl Tab {
             input,
             size,
             closed: false,
-            scroll: 0,
+            scroll: Default::default(),
             selection: Selection::default(),
             selected_text: String::new(),
             copied_until: None,
@@ -329,17 +341,20 @@ impl Tab {
                 )
                 .clicked();
             copy_screen = ui.button("Copy screen").clicked();
+            let showing_history = self.scroll.toolbar(ui, self.size.rows as usize);
             if self
                 .copied_until
                 .is_some_and(|t| t > std::time::Instant::now())
             {
                 ui.label("Copied");
-            } else {
-                ui.weak(if cfg!(target_os = "macos") {
+            } else if !showing_history {
+                let hint = if cfg!(target_os = "macos") {
                     "Drag to select · Cmd+C"
                 } else {
                     "Drag to select · Ctrl+Shift+C"
-                });
+                };
+                ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate())
+                    .on_hover_text(hint);
             }
         });
         let mut reviewing = self.paste.is_some();
@@ -386,13 +401,6 @@ impl Tab {
         let response = ui
             .allocate_rect(area, egui::Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::Text);
-        if response.hovered() {
-            let dy = ui.input(|i| i.raw_scroll_delta.y);
-            self.scroll = (self.scroll as f32 + dy / ch).clamp(0., 1000.) as usize;
-            if dy != 0. {
-                self.selection = Selection::default();
-            }
-        }
         if (rows, cols) != (self.size.rows, self.size.cols) {
             self.size.rows = rows;
             self.size.cols = cols;
@@ -400,33 +408,38 @@ impl Tab {
             self.screen.lock().unwrap().set_size(rows, cols);
             self.selection = Selection::default();
         }
-        let (lines, (r, c), hide_cursor, styles) = {
-            let mut parser = self.screen.lock().unwrap();
-            parser.set_scrollback(self.scroll);
-            let screen = parser.screen();
-            let mut styles = vec![];
-            for row in 0..rows {
-                for col in 0..cols {
-                    if let Some(cell) = screen.cell(row, col) {
-                        let mut fg = color(cell.fgcolor(), egui::Color32::LIGHT_GRAY);
-                        let mut bg = color(cell.bgcolor(), egui::Color32::TRANSPARENT);
-                        if cell.inverse() {
-                            if bg == egui::Color32::TRANSPARENT {
-                                bg = egui::Color32::BLACK;
+        if !reviewing {
+            self.scroll_input(ui, &response, egui::vec2(cw, ch), focused);
+        }
+        let (lines, (r, c), hide_cursor, styles) =
+            if let Some(history) = self.scroll.visible(rows as usize) {
+                (history, (0, 0), true, vec![])
+            } else {
+                let parser = self.screen.lock().unwrap();
+                let screen = parser.screen();
+                let mut styles = vec![];
+                for row in 0..rows {
+                    for col in 0..cols {
+                        if let Some(cell) = screen.cell(row, col) {
+                            let mut fg = color(cell.fgcolor(), egui::Color32::LIGHT_GRAY);
+                            let mut bg = color(cell.bgcolor(), egui::Color32::TRANSPARENT);
+                            if cell.inverse() {
+                                if bg == egui::Color32::TRANSPARENT {
+                                    bg = egui::Color32::BLACK;
+                                }
+                                std::mem::swap(&mut fg, &mut bg);
                             }
-                            std::mem::swap(&mut fg, &mut bg);
+                            styles.push((fg, bg));
                         }
-                        styles.push((fg, bg));
                     }
                 }
-            }
-            (
-                screen.rows(0, cols).collect::<Vec<String>>(),
-                screen.cursor_position(),
-                screen.hide_cursor(),
-                styles,
-            )
-        };
+                (
+                    screen.rows(0, cols).collect::<Vec<String>>(),
+                    screen.cursor_position(),
+                    screen.hide_cursor(),
+                    styles,
+                )
+            };
         let point = |pos: egui::Pos2| {
             let delta = pos - area.min;
             let row = (delta.y / ch).floor().clamp(0., (rows - 1) as f32) as usize;
@@ -555,7 +568,7 @@ impl Tab {
             self.copied_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
             ui.ctx().request_repaint();
         }
-        if focused && self.scroll == 0 && !hide_cursor {
+        if focused && !self.scroll.reading() && !hide_cursor {
             let pos = area.min + egui::vec2(c as f32 * cw, (r + 1) as f32 * ch - 2.);
             ui.painter().line_segment(
                 [pos, pos + egui::vec2(cw, 0.)],
@@ -613,7 +626,7 @@ impl Tab {
                 }
                 _ => continue,
             };
-            self.scroll = 0;
+            self.scroll.live();
             if self.input.try_send(bytes).is_err() {
                 self.closed = true;
                 break;
@@ -625,6 +638,15 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_tab_and_backtab() {
+        assert_eq!(
+            encode_key(Key::Tab, egui::Modifiers::SHIFT).unwrap(),
+            b"\x1b[Z"
+        );
+        assert_eq!(encode_key(Key::Tab, egui::Modifiers::NONE).unwrap(), b"\t");
+    }
 
     #[test]
     fn arrows_preserve_modifiers() {

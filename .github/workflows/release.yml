@@ -2,6 +2,13 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Retry a preview build (dispatch against its version tag)
+        type: choice
+        required: true
+        options: [linux, macos]
 
 permissions:
   contents: read
@@ -11,53 +18,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    if: github.event.created && !github.event.deleted
+  validate:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require a preview tag for manual retries
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/tags/v*-* && ( "$PLATFORM" == linux || "$PLATFORM" == macos ) ]] || {
+              echo "::error::Dispatch against a preview tag with -f platform=linux or macos"
+              exit 1
+            }
+          fi
+
+  linux:
+    needs: validate
+    if: contains(github.ref_name, '-') && (github.event_name == 'push' || inputs.platform == 'linux')
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      platform: linux
+
+  macos:
+    needs: validate
+    if: contains(github.ref_name, '-') && (github.event_name == 'push' || inputs.platform == 'macos')
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      platform: macos
+
+  publish-linux:
+    needs: linux
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      platform: linux
+
+  publish-macos:
+    needs: macos
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      platform: macos
+
+  stable:
+    needs: validate
+    if: "!contains(github.ref_name, '-')"
     uses: ./.github/workflows/ci.yml
     with:
       release_tag: ${{ github.ref_name }}
 
-  publish:
-    needs: build
-    runs-on: ubuntu-24.04
+  publish-stable:
+    needs: stable
     permissions:
       contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: muxroost-*
-          merge-multiple: true
-          path: dist
-      - name: Verify Linux and macOS archives
-        working-directory: dist
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          archives=(muxroost-*.tar.gz)
-          mac=(muxroost-Darwin-*.tar.gz)
-          [[ ${#archives[@]} == 2 && -f muxroost-Linux-x86_64.tar.gz && ${#mac[@]} == 1 ]]
-          for archive in "${archives[@]}"; do
-            sha256sum "$archive" | cmp - "$archive.sha256"
-          done
-      - name: Publish GitHub release
-        working-directory: dist
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          # Resolve annotated and lightweight tags to the tested commit.
-          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo "::error::Release tag changed during verification"
-            exit 1
-          fi
-          flags=()
-          if [[ "$TAG" == *-* ]]; then
-            flags+=(--prerelease --latest=false)
-          fi
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "MuxRoost ${TAG#v}" --generate-notes "${flags[@]}" \
-            muxroost-*.tar.gz muxroost-*.tar.gz.sha256
+    uses: ./.github/workflows/publish.yml
+    with:
+      platform: both

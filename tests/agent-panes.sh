@@ -1,0 +1,59 @@
+# Simulated processes and tmux panes for the actual inventory script.
+ps() {
+    case "$3" in
+        pts/3) echo 'Sl+ bun /bin/nax chat' ;;
+        pts/4) echo 'S+ node /bin/unrelated.js private-argument' ;;
+        pts/5) echo 'S+ /opt/bun /bin/nax.js run feature private-argument' ;;
+        pts/6) echo 'S node /bin/codex' ;;
+    esac
+}
+
+fixture() {
+    if [ "$1" = list-panes ]; then
+        for pair in 1:codex 2:claude 3:bun 4:node 5:bun 6:node 7:bash 8:codex 9:claude 10:nax 11:codex 12:claude 13:nax 14:codex 15:codex 16:claude 17:codex 18:nax 19:codex 20:bash 21:nax 22:claude 23:codex 24:claude 25:codex 26:nax 27:claude 28:nax 29:nax 30:codex 31:claude 32:claude 33:claude 34:claude 35:claude 36:claude 37:claude 38:claude; do
+            id=${pair%:*}
+            cmd=${pair#*:}
+            event=
+            dead=0
+            if [ "$id" = 8 ]; then event=idle:claude-123; fi
+            if [ "$id" = 15 ]; then dead=1; fi
+            printf '/dev/pts/%s|%s|%%%s|%s|%s|321 $0 @1 %%%s 10 20 0 %s %s dev|test\n' "$id" "$dead" "$id" "$cmd" "$event" "$id" "$event" "$cmd"
+        done
+        return
+    fi
+    case "$4" in
+        %1) printf 'Working (4s • esc to interrupt)\n› private-text\n' ;;
+        %2) printf 'Do you want to proceed?\n❯ 1. Yes\n' ;;
+        %3) echo '/ commands · shift+tab to cycle' ;;
+        %5) echo 'Executing story private-text' ;;
+        %9) printf '❯ \n? for shortcuts\n' ;;
+        %10) echo 'type your answer · enter to send' ;;
+        %11) echo 'Would you like to run the following command?' ;;
+        %12) echo 'API Error: private-text' ;;
+        %13) echo 'esc to interrupt · ctrl+b to background' ;;
+        %14) echo 'esc to interrupt'; printf '%s\n' a b c d e f g h i j k l '› ' ;;
+        %16) printf 'Thinking… (esc to interrupt)\n❯ \n' ;;
+        %17) echo '■ private-text' ;;
+        %18) echo 'esc to deny' ;;
+        %19) echo 'unrecognized private-text' ;;
+        %21) echo '/ commands · shift+tab to cycle          1 shell · 2 agents · private-text' ;;
+        %22) printf '❯ \n  2 background tasks · ↓ to manage\n' ;;
+        %23) printf '› \n1 background terminal running · /ps to view · /stop to close\n' ;;
+        %24) printf 'Do you want to proceed?\n2 agents running · 3 background tasks\n' ;;
+        %25) echo 'Working (esc to interrupt) · 2 sub-agents running' ;;
+        %26) echo 'Background task build failed · / commands' ;;
+        %27) printf 'I have used 3 agents to help.\n❯ \n' ;;
+        %28) echo '/ commands · run feature 2/8 $0.20 · 3 shells' ;;
+        %29) echo '/ commands · plan feature · bot_review #15 +2 · 2 agents' ;;
+        %30) echo '›' ; echo '2 subagents running in the background · 1 background terminal running · /ps to view' ;;
+        %31) printf '%s\n' '✻ Waiting for 1 background agent to finish' '────────' '❯ private-text' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle) · project · ← 2 agents · ↓ to manage' '  ● main' '  ○ general-purpose  private-text' ;;
+        %32) printf '%s\n' '❯ ' '← 4 agents · ↓ to manage' '● main' '○ general-purpose' '○ Explore' '○ Plan' ;;
+        %33) printf '%s\n' '✻ Waiting for 2 background agents to finish…' '────────' '❯ ' '────────' '  bypass permissions on (shift+tab to cycle)' ;;
+        %34) printf '%s\n' '✻ Waiting for 1 background agent to finish' 'All work finished.' '────────' '❯ ' '────────' '  bypass permissions on (shift+tab to cycle)' ;;
+        %35) printf '%s\n' '❯ ' '← 1 agent · ↓ to manage' '● main' ;;
+        %36) printf '%s\n' '✻ Sautéed for 25s · done 11:53 PM' '✔ Update installed · /restart to apply' '────────' '❯ private-text' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents' ;;
+        %37) printf '%s\n' '✻ Worked for 1m · done 18:30' '────────' '❯ ' '────────' '← 2 agents · 1 background shell running' ;;
+        %38) printf '%s\n' '✻ Worked for 1m · done 18:30' '✻ Waiting for 1 background agent to finish' '────────' '❯ ' '────────' '← 2 agents' ;;
+        *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
+    esac
+}
