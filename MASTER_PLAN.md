@@ -28,6 +28,10 @@ Run `sh tests/ssh-probe.sh` on Linux with the OpenSSH client and server installe
 
 For [#4](https://github.com/nathapp-io/muxroost/issues/4), verify two real SSH destinations on Linux and macOS. Interrupt one route, then suspend and restore the desktop. Record retry timing, unaffected host behavior, any prompts and tmux job survival. Confirm a manually disconnected host remains disconnected and no input is replayed.
 
+## P2 inventory and creation acceptance
+
+The disposable tmux test in `scripts/verify.sh` covers identical session names on two sockets, linked and unlinked panes, a 30-pane inventory, stale server IDs and creation while a control-mode client is attached. Local fixtures bound previews to 100 lines and 64 KiB and simulate a committed session with a missing acknowledgement. Confirm the same cases across two real SSH hosts with server restart and connection loss before closing [#5](https://github.com/nathapp-io/muxroost/issues/5) and [#6](https://github.com/nathapp-io/muxroost/issues/6).
+
 ## 0.4.0 background monitoring
 
 Preview 2 fixtures cover a Claude Code completion timestamp above an update banner, a retained agent switcher count, and explicit shell or agent work after completion.

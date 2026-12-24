@@ -2,6 +2,7 @@
 
 ## 0.4.0-preview.2 (unreleased)
 
+- Verify the selected pane before previewing it, keep the latest output within 100 lines and 64 KiB, and check detached creation replies before reporting success.
 - Show per-host retry timing, refresh idle SSH polls after sleep and pause retries on additional login and configuration errors.
 - Publish verified Linux and macOS preview packages independently. Stable releases still require both platforms.
 - Clear stale Claude Code subagent counts when a completed turn returns to the prompt. Explicit background work still counts.
