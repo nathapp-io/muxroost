@@ -20,7 +20,10 @@ impl Key {
     }
 }
 
-pub(crate) struct Row {
+pub(crate) type Row = std::rc::Rc<Session>;
+
+pub(crate) struct Session {
+    indices: Vec<usize>,
     pub key: Key,
     pub panes: Vec<Pane>,
     pub pinned: bool,
@@ -48,11 +51,44 @@ pub(crate) fn activity(server: &Server, key: Key) -> &'static str {
     }
 }
 
-pub(crate) fn rows(host: usize, server: &Server, query: &str) -> Vec<Row> {
-    let mut groups = HashMap::<Key, Row>::new();
-    for pane in &server.panes {
+// Sharing immutable rows lets a frame keep its selection while a menu
+// changes the next view. Check original indices to preserve pane order.
+#[derive(Default)]
+pub(crate) struct Inventory {
+    pub rows: Vec<Row>,
+    pub unique: usize,
+    pub attention: usize,
+    len: usize,
+    muted: HashSet<u64>,
+    favorites: HashSet<u64>,
+}
+
+impl Inventory {
+    fn matches(&self, host: usize, server: &Server) -> bool {
+        self.len == server.panes.len()
+            && self.muted == server.muted
+            && self.favorites == server.favorites
+            && self.rows.iter().all(|row| {
+                row.key.host == host
+                    && row
+                        .indices
+                        .iter()
+                        .zip(&row.panes)
+                        .all(|(&i, pane)| server.panes.get(i) == Some(pane))
+            })
+    }
+}
+
+pub(crate) fn inventory(host: usize, server: &Server) -> std::rc::Rc<Inventory> {
+    let mut cached = server.inventory.borrow_mut();
+    if let Some(view) = cached.as_ref().filter(|v| v.matches(host, server)) {
+        return view.clone();
+    }
+    let mut groups = HashMap::<Key, Session>::new();
+    for (index, pane) in server.panes.iter().enumerate() {
         let key = Key::of(host, pane);
-        let row = groups.entry(key).or_insert_with(|| Row {
+        let row = groups.entry(key).or_insert_with(|| Session {
+            indices: Vec::new(),
             key,
             panes: Vec::new(),
             pinned: server.favorites.contains(&key.session),
@@ -62,46 +98,54 @@ pub(crate) fn rows(host: usize, server: &Server, query: &str) -> Vec<Row> {
         if priority(pane.state()) > priority(&row.state) {
             row.state = pane.state().into();
         }
+        row.indices.push(index);
         row.panes.push(pane.clone());
     }
-    let query = query.to_lowercase();
-    let label = server.host.label().to_lowercase();
-    let mut rows: Vec<_> = groups
+    let mut rows: Vec<Row> = groups
         .into_values()
-        .filter_map(|mut row| {
+        .map(|mut row| {
             row.needs = matches!(row.state.as_str(), "error" | "waiting")
                 && !server.muted.contains(&row.key.session);
-            let matched = label.contains(&query)
-                || row.state.contains(&query)
+            Row::new(row)
+        })
+        .collect();
+    rows.sort_by_key(|row| (!row.pinned, row.key.session, row.key.pid, row.key.started));
+    let view = std::rc::Rc::new(Inventory {
+        unique: unique_panes(&rows),
+        attention: rows.iter().filter(|r| r.needs).count(),
+        rows,
+        len: server.panes.len(),
+        muted: server.muted.clone(),
+        favorites: server.favorites.clone(),
+    });
+    *cached = Some(view.clone());
+    view
+}
+
+pub(crate) fn rows(host: usize, server: &Server, query: &str) -> Vec<Row> {
+    let view = inventory(host, server);
+    let query = query.to_lowercase();
+    if query.is_empty() || server.host.label().to_lowercase().contains(&query) {
+        return view.rows.clone();
+    }
+    view.rows
+        .iter()
+        .filter(|row| {
+            row.state.contains(&query)
                 || row.panes.iter().any(|pane| {
-                    let state = if pane.state().is_empty() {
-                        &row.state
-                    } else {
-                        pane.state()
-                    };
                     [
                         pane.title.as_str(),
                         pane.command.as_str(),
                         pane.agent(),
-                        state,
+                        pane.state(),
                     ]
                     .iter()
                     .any(|value| value.to_lowercase().contains(&query))
                         || format!("%{}", pane.pane).contains(&query)
-                });
-            matched.then_some(row)
+                })
         })
-        .collect();
-    rows.sort_by_key(|row| {
-        (
-            !row.pinned,
-            row.key.host,
-            row.key.session,
-            row.key.pid,
-            row.key.started,
-        )
-    });
-    rows
+        .cloned()
+        .collect()
 }
 
 pub(crate) fn work_counts(rows: &[Row]) -> crate::remote::Work {
@@ -223,6 +267,19 @@ mod tests {
         let sessions = rows(0, &s, "");
         assert!(sessions.iter().all(|row| row.state == "background"));
         assert_eq!(work_counts(&sessions).label(), "2 subagents · 1 shell");
+    }
+
+    #[test]
+    fn grouped_inventory_is_shared_until_inputs_change() {
+        let mut s = server("cache");
+        s.receive(vec![pane()], true);
+        let old = inventory(0, &s);
+        assert!(std::rc::Rc::ptr_eq(&old.rows[0], &rows(0, &s, "api")[0]));
+        s.muted.insert(1);
+        assert!(!std::rc::Rc::ptr_eq(&old, &inventory(0, &s)));
+        let before = inventory(0, &s);
+        s.receive(vec![pane()], true);
+        assert!(!std::rc::Rc::ptr_eq(&before, &inventory(0, &s)));
     }
 
     #[test]

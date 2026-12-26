@@ -242,13 +242,10 @@ fn tab_status(key: Key, server: &Server, live: bool) -> &str {
 }
 
 fn count(id: usize, s: &Server) -> usize {
-    sessions::unique_panes(&sessions::rows(id, s, ""))
+    sessions::inventory(id, s).unique
 }
 fn attention(id: usize, s: &Server) -> usize {
-    sessions::rows(id, s, "")
-        .iter()
-        .filter(|row| row.needs)
-        .count()
+    sessions::inventory(id, s).attention
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
@@ -282,7 +279,8 @@ impl Scope {
     }
 
     fn count(self, id: usize, s: &Server) -> usize {
-        sessions::rows(id, s, "")
+        sessions::inventory(id, s)
+            .rows
             .iter()
             .filter(|row| self.includes(id, row.pinned, row.needs))
             .count()

@@ -48,8 +48,13 @@ cat > "$dir/session" <<'SCRIPT'
 #!/bin/sh
 if [ "$SSH_ORIGINAL_COMMAND" = muxroost-input ]; then
     echo ready
-    while IFS= read -r line; do printf 'received:%s\n' "$line"; done
+    while IFS= read -r line; do
+        if [ "$line" = disconnect-fixture ]; then exit 0; fi
+        printf 'received:%s\n' "$line"
+    done
 else
+    # Exercise backpressure over a real SSH channel before inventory arrives.
+    dd if=/dev/zero bs=65536 count=16 2>/dev/null | tr '\000' x >&2
     echo '|321 $0 @1 %3 10 20 0		bash	fixture'
 fi
 SCRIPT

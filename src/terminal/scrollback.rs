@@ -53,6 +53,10 @@ impl Scrollback {
         });
     }
 
+    pub(super) fn connection(&self) -> Option<(&Host, &Pane, &Handle)> {
+        self.source.as_ref().map(|s| (&s.host, &s.pane, &s.runtime))
+    }
+
     pub(super) fn reading(&self) -> bool {
         self.offset > 0 || !self.history.is_empty()
     }

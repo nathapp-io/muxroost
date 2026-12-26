@@ -1,3 +1,6 @@
+mod links;
+mod osc;
+mod pty;
 mod scrollback;
 use crate::remote::{Host, Pane};
 use eframe::egui::{self, Event, Key};
@@ -121,8 +124,12 @@ fn color(v: vt100::Color, default: egui::Color32) -> egui::Color32 {
 }
 
 pub fn args(h: &Host, p: &Pane) -> Vec<String> {
+    attach_args(h, h.attach(p))
+}
+
+fn attach_args(h: &Host, command: String) -> Vec<String> {
     if h.local() {
-        return vec!["-c".into(), h.attach(p)];
+        return vec!["-c".into(), command];
     }
     let mut args: Vec<_> = h.ssh_port_args().collect();
     args.extend([
@@ -131,7 +138,7 @@ pub fn args(h: &Host, p: &Pane) -> Vec<String> {
         "-oStrictHostKeyChecking=yes".into(),
         "--".into(),
         h.alias.clone(),
-        h.attach(p),
+        command,
     ]);
     args
 }
@@ -140,12 +147,10 @@ pub fn command(h: &Host, p: &Pane) -> String {
     if h.local() {
         return h.attach(p);
     }
-    let mut parts = args(h, p);
-    let attach = parts.pop().unwrap();
+    let parts = args(h, p);
     format!(
-        "ssh {} \"{}\"",
-        parts.join(" "),
-        attach.replace('"', "\\\"").replace('$', "\\$")
+        "ssh {}",
+        shlex::try_join(parts.iter().map(String::as_str)).expect("validated SSH arguments")
     )
 }
 
@@ -260,14 +265,29 @@ impl Selection {
     }
 }
 
+// Keep the guard outside the unwind boundary. A malformed terminal update
+// must never leave a poisoned lock or a partially mutated screen for the UI.
+fn update_screen(screen: &Mutex<osc::Parser>, update: impl FnOnce(&mut osc::Parser)) -> bool {
+    let mut parser = screen.lock().unwrap();
+    let (rows, cols) = parser.screen().size();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update(&mut parser))).is_err() {
+        *parser = osc::Parser::new(rows, cols);
+        return false;
+    }
+    true
+}
+
 pub struct Tab {
     pub name: String,
-    master: Box<dyn MasterPty + Send>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
-    screen: Arc<Mutex<vt100::Parser>>,
+    control: pty::Handle,
+    #[cfg(test)]
+    worker: thread::JoinHandle<()>,
+    screen: Arc<Mutex<osc::Parser>>,
+    link: links::Action,
     input: mpsc::SyncSender<Vec<u8>>,
     size: PtySize,
     stopped: Arc<AtomicBool>,
+    repaint_armed: Arc<AtomicBool>,
     paste: Option<String>,
     scroll: scrollback::Scrollback,
     selection: Selection,
@@ -278,11 +298,7 @@ pub struct Tab {
 impl Drop for Tab {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        // portable-pty sends SIGHUP by PID. Never signal a reaped child.
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        pty::wake(&self.control);
     }
 }
 impl Tab {
@@ -294,7 +310,7 @@ impl Tab {
         runtime: tokio::runtime::Handle,
     ) -> Option<Self> {
         let mut cmd = CommandBuilder::new(program(h));
-        cmd.args(args(h, p));
+        cmd.args(attach_args(h, h.embedded_attach(p)));
         let mut tab = Self::spawn(name, cmd, ctx)?;
         tab.scroll.connect(h, p, runtime);
         Some(tab)
@@ -313,71 +329,53 @@ impl Tab {
             pixel_height: 0,
         };
         let pair = native_pty_system().openpty(size).ok()?;
-        let mut reader = pair.master.try_clone_reader().ok()?;
-        let mut writer = pair.master.take_writer().ok()?;
+        let (input, rx) = mpsc::sync_channel::<Vec<u8>>(32);
+        let (worker, control) = pty::Worker::new(pair.master, rx)?;
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         cmd.env("TERM", "xterm-256color");
         let child = pair.slave.spawn_command(cmd).ok()?;
         drop(pair.slave);
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 1000)));
+        let screen = Arc::new(Mutex::new(osc::Parser::new(24, 80)));
         let view = screen.clone();
         let stopped = Arc::new(AtomicBool::new(false));
+        let repaint_armed = Arc::new(AtomicBool::new(false));
+        let reader_repaint = repaint_armed.clone();
         let reader_done = stopped.clone();
-        let writer_done = stopped.clone();
-        let writer_ctx = ctx.clone();
-        thread::spawn(move || {
-            let mut buf = [0; 8192];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                view.lock().unwrap().process(&buf[..n]);
-                ctx.request_repaint();
-            }
-            reader_done.store(true, Ordering::Release);
-            ctx.request_repaint();
-        });
-        let (input, rx) = mpsc::sync_channel::<Vec<u8>>(32);
-        thread::spawn(move || {
-            for bytes in rx {
-                if writer_done.load(Ordering::Acquire) {
-                    break;
-                }
-                if writer.write_all(&bytes).is_err() {
-                    writer_done.store(true, Ordering::Release);
-                    writer_ctx.request_repaint();
-                    break;
-                }
-            }
-        });
+        let _worker =
+            thread::spawn(move || worker.run(child, reader_done, reader_repaint, view, ctx));
         Some(Self {
             name,
             paste: None,
-            master: pair.master,
-            child,
+            link: Default::default(),
+            control,
+            #[cfg(test)]
+            worker: _worker,
             screen,
             input,
             size,
             stopped,
+            repaint_armed,
             scroll: Default::default(),
             selection: Selection::default(),
             selected_text: String::new(),
             copied_until: None,
         })
     }
+
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
 
     fn stop_input(&mut self) {
         self.stopped.store(true, Ordering::Release);
+        pty::wake(&self.control);
         self.paste = None;
         self.scroll = Default::default();
     }
 
     pub(crate) fn live(&mut self) -> bool {
-        if !matches!(self.child.try_wait(), Ok(None)) || self.stopped() {
+        if self.stopped() {
             self.stop_input();
             return false;
         }
@@ -389,6 +387,7 @@ impl Tab {
             self.stop_input();
             return false;
         }
+        pty::wake(&self.control);
         true
     }
 
@@ -437,6 +436,7 @@ impl Tab {
                     .on_hover_text(hint);
             }
         });
+        self.link.toolbar(ui, &self.scroll);
         let mut reviewing = self.paste.is_some();
         if let Some(text) = &self.paste {
             let mut send = false;
@@ -480,45 +480,71 @@ impl Tab {
                 cols,
                 ..self.size
             };
-            if !self.stopped() && self.master.resize(size).is_err() {
+            if !self.stopped()
+                && self
+                    .control
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|c| c.master.resize(size).is_err())
+            {
                 self.stop_input();
             }
             self.size = size;
-            self.screen.lock().unwrap().set_size(rows, cols);
+            if !update_screen(&self.screen, |parser| parser.set_size(rows, cols)) {
+                self.stop_input();
+            }
             self.selection = Selection::default();
         }
         if !reviewing && !self.stopped() {
             self.scroll_input(ui, &response, egui::vec2(cw, ch), focused);
         }
-        let (lines, (r, c), hide_cursor, styles) =
-            if let Some(history) = self.scroll.visible(rows as usize) {
-                (history, (0, 0), true, vec![])
-            } else {
-                let parser = self.screen.lock().unwrap();
-                let screen = parser.screen();
-                let mut styles = vec![];
-                for row in 0..rows {
-                    for col in 0..cols {
-                        if let Some(cell) = screen.cell(row, col) {
-                            let mut fg = color(cell.fgcolor(), egui::Color32::LIGHT_GRAY);
-                            let mut bg = color(cell.bgcolor(), egui::Color32::TRANSPARENT);
-                            if cell.inverse() {
-                                if bg == egui::Color32::TRANSPARENT {
-                                    bg = egui::Color32::BLACK;
-                                }
-                                std::mem::swap(&mut fg, &mut bg);
+        let hover = if !reviewing && response.hovered() && !response.dragged() {
+            response.hover_pos()
+        } else {
+            None
+        };
+        let mut link_context = links::Context::default();
+
+        let (lines, (r, c), hide_cursor, styles) = if let Some(history) =
+            self.scroll.visible(rows as usize)
+        {
+            (history, (0, 0), true, vec![])
+        } else {
+            // Arm before reading the snapshot so later output cannot be missed.
+            self.repaint_armed.store(
+                ui.input(|i| i.viewport().minimized != Some(true)),
+                Ordering::Release,
+            );
+            let parser = self.screen.lock().unwrap();
+            if let Some(pos) = hover {
+                let d = pos - area.min;
+                link_context = links::Context::at(&parser, (d.y / ch) as u16, (d.x / cw) as u16);
+            }
+            let screen = parser.screen();
+            let mut styles = vec![];
+            for row in 0..rows {
+                for col in 0..cols {
+                    if let Some(cell) = screen.cell(row, col) {
+                        let mut fg = color(cell.fgcolor(), egui::Color32::LIGHT_GRAY);
+                        let mut bg = color(cell.bgcolor(), egui::Color32::TRANSPARENT);
+                        if cell.inverse() {
+                            if bg == egui::Color32::TRANSPARENT {
+                                bg = egui::Color32::BLACK;
                             }
-                            styles.push((fg, bg));
+                            std::mem::swap(&mut fg, &mut bg);
                         }
+                        styles.push((fg, bg));
                     }
                 }
-                (
-                    screen.rows(0, cols).collect::<Vec<String>>(),
-                    screen.cursor_position(),
-                    screen.hide_cursor(),
-                    styles,
-                )
-            };
+            }
+            (
+                screen.rows(0, cols).collect::<Vec<String>>(),
+                screen.cursor_position(),
+                screen.hide_cursor(),
+                styles,
+            )
+        };
         let point = |pos: egui::Pos2| {
             let delta = pos - area.min;
             let row = (delta.y / ch).floor().clamp(0., (rows - 1) as f32) as usize;
@@ -621,6 +647,9 @@ impl Tab {
                     fg,
                 );
             }
+        }
+        if let Some(pos) = hover {
+            self.link_input(ui, &response, egui::vec2(cw, ch), &lines, link_context, pos);
         }
         let shortcut = focused
             && ui.input(|i| {
@@ -740,7 +769,14 @@ mod tests {
             work: Default::default(),
             event: String::new(),
         };
+        let embedded = host.embedded_attach(&pane);
+        assert!(embedded.contains("-T hyperlinks if-shell -F"));
+        assert_eq!(embedded.matches("attach-session").count(), 2);
+        assert!(!embedded.contains("display-message"));
+        assert!(embedded.contains("21:10:$7"));
+        assert!(!embedded.contains("untrusted"));
         let copied = command(&host, &pane);
+        assert!(!copied.contains("hyperlinks"));
         assert!(!copied.contains("untrusted"));
         assert_eq!(shlex::split(&copied).unwrap()[1..], args(&host, &pane));
         let linux = external_command(&host, &pane, "xterm", false);
@@ -815,7 +851,7 @@ mod tests {
         });
         assert!(tab.send(b"partial".to_vec()));
         tab.paste = Some("review\n".into());
-        tab.child.kill().unwrap();
+        assert!(tab.send(b"\rdisconnect-fixture\r".to_vec()));
         wait_until(|| !tab.live());
         assert!(tab.paste.is_none());
         assert!(!tab.send(b"stale\r".to_vec()));
@@ -895,6 +931,114 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_blocked_writer_stops_the_worker() {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "exec sleep 30"]);
+        let mut tab = Tab::spawn("fixture".into(), cmd, egui::Context::default()).unwrap();
+        for _ in 0..8 {
+            assert!(tab.send(vec![b'x'; 65536]));
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+        tab.stop_input();
+        wait_until(|| tab.worker.is_finished());
+        assert!(tab.control.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn hidden_exited_clients_release_resources_without_ui_polling() {
+        #[cfg(target_os = "linux")]
+        let resources = || {
+            (
+                std::fs::read_dir("/proc/self/task").unwrap().count(),
+                std::fs::read_dir("/proc/self/fd").unwrap().count(),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let before = resources();
+        let tabs: Vec<_> = (0..8)
+            .map(|_| {
+                Tab::spawn(
+                    "fixture".into(),
+                    CommandBuilder::new("/usr/bin/true"),
+                    egui::Context::default(),
+                )
+                .unwrap()
+            })
+            .collect();
+        wait_until(|| tabs.iter().all(|tab| tab.worker.is_finished()));
+        #[cfg(target_os = "linux")]
+        eprintln!(
+            "threads and descriptors before {before:?}, with eight exited tabs {:?}",
+            resources()
+        );
+        for tab in tabs {
+            assert!(tab.stopped());
+            assert!(tab.control.lock().unwrap().is_none());
+            assert!(matches!(
+                tab.input.try_send(vec![1]),
+                Err(mpsc::TrySendError::Disconnected(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn hidden_output_updates_the_screen_without_waking_the_ui() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::test_client(ctx.clone());
+        let settle = || {
+            for _ in 0..4 {
+                let _ = ctx.run(Default::default(), |_| {});
+            }
+            assert!(!ctx.has_requested_repaint());
+        };
+        settle();
+        assert!(tab.send(b"hidden".to_vec()));
+        wait_until(|| {
+            tab.screen
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains("hidden")
+        });
+        assert!(!ctx.has_requested_repaint());
+        frame(&mut tab, &ctx, true, vec![], egui::vec2(640., 396.));
+        settle();
+        assert!(tab.send(b"visible".to_vec()));
+        wait_until(|| ctx.has_requested_repaint());
+        assert!(tab
+            .screen
+            .lock()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains("visible"));
+        settle();
+        assert!(tab.send(b"more".to_vec()));
+        wait_until(|| {
+            tab.screen
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains("more")
+        });
+        assert!(!ctx.has_requested_repaint());
+    }
+
+    #[test]
+    fn failed_parser_update_leaves_an_unpoisoned_empty_screen() {
+        let screen = Mutex::new(osc::Parser::new(4, 114));
+        assert!(!update_screen(&screen, |parser| {
+            parser.process(b"partial output");
+            panic!("simulated failure");
+        }));
+        let parser = screen.lock().unwrap();
+        assert_eq!(parser.screen().size(), (4, 114));
+        assert_eq!(parser.screen().contents(), "");
+    }
+
+    #[test]
     fn editor_modes_and_focus_apply_to_paste_and_navigation() {
         let ctx = egui::Context::default();
         let mut tab = Tab::test_client(ctx.clone());
@@ -951,15 +1095,24 @@ mod tests {
         let mut tab = Tab::test_client(ctx.clone());
         for size in [egui::vec2(1140., 760.), egui::vec2(640., 396.)] {
             frame(&mut tab, &ctx, true, vec![], size);
-            let actual = tab.master.get_size().unwrap();
+            let actual = tab
+                .control
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .master
+                .get_size()
+                .unwrap();
             assert_eq!(
                 (actual.rows, actual.cols),
                 tab.screen.lock().unwrap().screen().size()
             );
         }
         tab.paste = Some("never send\n".into());
-        tab.child.kill().unwrap();
-        tab.child.wait().unwrap();
+        tab.stopped.store(true, Ordering::Release);
+        pty::wake(&tab.control);
+        wait_until(|| tab.worker.is_finished());
         assert!(!tab.live());
         assert!(tab.paste.is_none());
     }

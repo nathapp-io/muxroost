@@ -111,7 +111,7 @@ The P0–P5 milestones below track release evidence separately from the redesign
 | P2 Sessions | [#5](https://github.com/nathapp-io/muxroost/issues/5) | Search, named sockets, pane snapshots | Linked window deduplication, stale server generation and unusual names |
 | P2 Sessions | [#6](https://github.com/nathapp-io/muxroost/issues/6) | Detached session and window creation | Validate races on remote restart and lost replies |
 | P3 Terminals | [#7](https://github.com/nathapp-io/muxroost/issues/7) | External adapters and copy attach | Verify desktop launch, shared connections and quit behavior |
-| P3 Terminals | [#8](https://github.com/nathapp-io/muxroost/issues/8) | Embedded PTY tabs, resize, scrollback, basic input | Check editors, wide characters, keyboard shortcuts, disconnect and tab cleanup |
+| P3 Terminals | [#8](https://github.com/nathapp-io/muxroost/issues/8) | Embedded PTY tabs, resize, scrollback, basic input | Verify live Codex links and disconnect cleanup on Linux and macOS after headless PTY tests |
 | P4 Alerts | [#9](https://github.com/nathapp-io/muxroost/issues/9) | Optional pane events, quiet setting, agent and session notifications | Versioned OpenCode, Codex and Claude Code adapters, per-session mute and cooldown |
 | P5 Distribution | [#10](https://github.com/nathapp-io/muxroost/issues/10) | Locked builds, isolated installs and Linux 30-pane smoke test | Clean machines, signing decision, native performance and 24-hour soak evidence |
 
@@ -120,7 +120,7 @@ The P0–P5 milestones below track release evidence separately from the redesign
 This consolidates the earlier monitoring plan and SSH proposal. SSH and both terminal modes are in the first release. No separate daemon, WebView, cloud service or remote agent installation is required for basic use.
 
 1. **Desktop** — Rust with eframe/egui. Keep network tasks on Tokio workers. Only user actions may activate the app or open a terminal. Prefer ordinary windows if the compositor declines pinning. Hidden sessions remain owned by tmux.
-2. **Transport** — System OpenSSH uses existing trusted config. TOML holds aliases, optional tmux socket names and the Linux terminal executable. Use non-interactive inventory, no automatic trust changes, SSH agent forwarding disabled during polling and bounded subprocess reads. Interactive SSH uses a separate PTY.
+2. **Transport** — System OpenSSH uses existing trusted config. TOML holds aliases, optional tmux socket names and the Linux terminal executable. Use non-interactive inventory, no automatic trust changes, SSH agent and X11 forwarding disabled during polling and bounded subprocess reads. Interactive SSH uses a separate PTY.
 3. **Identity** — Track host, socket, server PID, session, window and pane IDs. Check identity before actions. The guarded commands check the server start time and PID on the destination. Treat untrusted names as display data.
 4. **Interaction** — portable-pty plus vt100 provides the first embedded screen. Evaluate alacritty_terminal if editor and Unicode tests expose gaps. No transcript persistence or remote clipboard control. External sessions launch through Terminal.app or a configured Linux executable.
 5. **Evidence** — `@muxroost` is an optional pane option with `working`, `waiting`, `done`, `idle` or `error` followed by a colon and event ID. Polling can miss short events. Require explicit lifecycle evidence from future adapters and never infer success from output. Include the agent and session name in alerts. Omit terminal content and connection details.

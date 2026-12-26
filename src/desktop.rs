@@ -89,7 +89,48 @@ fn clean(label: &str) -> String {
     label.chars().filter(|c| !c.is_control()).take(48).collect()
 }
 
+// Compare cheap handles before formatting and sorting the tray menu.
+#[derive(PartialEq)]
+struct TrayInputs {
+    tray: bool,
+    shortcuts: Option<[char; 3]>,
+    quiet: bool,
+    hosts: Vec<(usize, u64, String, View)>,
+}
+
+struct View(std::rc::Rc<sessions::Inventory>);
+impl PartialEq for View {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl TrayInputs {
+    fn current(app: &App) -> Self {
+        Self {
+            tray: app.prefs.tray,
+            shortcuts: app.prefs.global_shortcuts.then_some(app.prefs.shortcuts),
+            quiet: app.prefs.quiet,
+            hosts: app
+                .servers
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| app.prefs.tray && s.online() && !s.paused)
+                .map(|(id, s)| {
+                    (
+                        id,
+                        s.epoch,
+                        app.prefs.host_label(&s.host),
+                        View(sessions::inventory(id, s)),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
 pub struct Bridge {
+    inputs: Option<TrayInputs>,
     tx: watch::Sender<Snapshot>,
     pub(crate) actions: mpsc::Sender<String>,
     rx: mpsc::Receiver<String>,
@@ -132,6 +173,7 @@ impl Bridge {
             }
         });
         Self {
+            inputs: None,
             tx,
             actions,
             rx,
@@ -195,8 +237,13 @@ impl App {
         for message in messages {
             self.desktop_action(ctx, &message);
         }
+        let inputs = TrayInputs::current(self);
+        if self.bridge.as_ref().and_then(|b| b.inputs.as_ref()) == Some(&inputs) {
+            return;
+        }
         let next = Snapshot::from_app(self);
-        if let Some(bridge) = &self.bridge {
+        if let Some(bridge) = &mut self.bridge {
+            bridge.inputs = Some(inputs);
             bridge.tx.send_if_modified(|old| {
                 if next == *old {
                     false
