@@ -39,6 +39,7 @@ struct Server {
     timers: HashMap<sessions::Key, (String, Instant)>,
     history: HashMap<sessions::Key, VecDeque<bool>>,
     panes: Vec<Pane>,
+    inventory: std::cell::RefCell<Option<std::rc::Rc<sessions::Inventory>>>,
     status: String,
     details: String,
     alerts: alerts::Alerts,
@@ -65,6 +66,7 @@ impl Server {
             timers: HashMap::new(),
             history: HashMap::new(),
             panes: vec![],
+            inventory: Default::default(),
             status: "Connecting".into(),
             details: String::new(),
             next: Instant::now(),
@@ -145,6 +147,7 @@ impl Server {
         self.favorites
             .retain(|session| rows.iter().any(|p| p.session == *session));
         let notice = self.alerts.update(&rows, &self.muted, quiet);
+        self.inventory.get_mut().take();
         self.panes = rows;
         self.status = "Online".into();
         let now = Instant::now();
@@ -158,7 +161,7 @@ impl Server {
                     .get(&row.key)
                     .filter(|(state, _)| *state == row.state)
                     .map_or(now, |(_, since)| *since);
-                (row.key, (row.state, since))
+                (row.key, (row.state.clone(), since))
             })
             .collect();
         notice
@@ -232,6 +235,7 @@ struct Form {
 struct App {
     bridge: Option<desktop::Bridge>,
     runtime: tokio::runtime::Runtime,
+    polls: std::sync::Arc<tokio::sync::Semaphore>,
     tx: mpsc::Sender<Reply>,
     rx: mpsc::Receiver<Reply>,
     handoff_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
@@ -298,6 +302,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         Self {
             bridge: None,
+            polls: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -607,9 +612,22 @@ impl App {
         let h = s.host.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let polls = self.polls.clone();
         s.pending = Some(
             self.runtime
                 .spawn(async move {
+                    // Only periodic polls queue. A manual request can abort a
+                    // queued poll and starts immediately, even under load.
+                    let _permit = if matches!(task, Task::Poll) {
+                        Some(
+                            polls
+                                .acquire()
+                                .await
+                                .expect("app poll semaphore stays open"),
+                        )
+                    } else {
+                        None
+                    };
                     let operation = if matches!(&task, Task::Kill(_)) {
                         "Kill"
                     } else {
@@ -857,6 +875,7 @@ impl App {
                     } else {
                         (s.failures + 1).min(5)
                     };
+                    s.inventory.get_mut().take();
                     s.panes.clear();
                     // A failed poll is not evidence that a session ended. Retain
                     // mutes and cooldowns, but baseline the first recovered sample.
@@ -1049,6 +1068,25 @@ mod tests {
             port: None,
             tmux_path: None,
         })
+    }
+
+    #[test]
+    fn manual_refresh_bypasses_queued_background_polls() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let mut server = ssh_fixture(":local");
+        server.host.tmux_path =
+            Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into());
+        server.status = "Online".into();
+        app.servers.push(server);
+        let gate = app.polls.clone();
+        let _held = gate.try_acquire_many(4).unwrap();
+        let ctx = egui::Context::default();
+        app.start(0, Task::Poll, &ctx);
+        assert!(app.rx.recv_timeout(Duration::from_millis(100)).is_err());
+        app.start(0, Task::Refresh, &ctx);
+        let reply = app.rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(reply.generation, app.servers[0].generation);
+        assert_eq!(reply.rows.unwrap()[0].title, "renamed");
     }
 
     #[test]

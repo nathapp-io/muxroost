@@ -281,6 +281,41 @@ pub fn valid_tmux_path(path: &str) -> bool {
         })
 }
 
+// Drain both pipes concurrently. Stopping at a diagnostic limit can block
+// the child before it closes stdout. Preserve early warnings and the final error.
+async fn diagnostics(mut pipe: tokio::process::ChildStderr) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::with_capacity(8192);
+    let mut chunk = [0; 4096];
+    loop {
+        let n = pipe
+            .read(&mut chunk)
+            .await
+            .map_err(|_| "Cannot read command output")?;
+        if n == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        if bytes.len() > 4096 {
+            bytes.drain(2048..bytes.len() - 2048);
+            bytes[2047] = b'\n';
+        }
+    }
+}
+
+struct LocalGroup(Option<u32>);
+
+impl Drop for LocalGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: process_group(0) created a private group. Its leader
+            // has not been reaped while this cancellation guard is armed.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 impl Host {
     pub fn validate(&mut self) -> Result<(), String> {
         if self.local() {
@@ -343,11 +378,15 @@ impl Host {
         }
     }
 
-    // Compare identity immediately before acting. Session names, commands and
-    // terminal output are never interpolated into the shell invocation.
-    fn guard(&self, p: &Pane) -> String {
-        format!("test \"$({} display-message -p -t '${}:' '#{{pid}}:#{{start_time}}:#{{session_id}}')\" = '{}:{}:${}'",
-            self.base(), p.session, p.server, p.started, p.session)
+    // Both the condition and the selected command run on one tmux connection.
+    // Only internal commands and parsed numeric identities belong here.
+    fn guarded(p: &Pane, action: &str) -> String {
+        format!(
+            r#"if-shell -F -t '${id}:' '#{{==:#{{pid}}:#{{start_time}}:#{{session_id}},{pid}:{started}:${id}}}' "{action}""#,
+            id = p.session,
+            pid = p.server,
+            started = p.started
+        )
     }
 
     pub(crate) async fn create_session(
@@ -417,14 +456,35 @@ impl Host {
 
     // The session may have switched windows since attach. Resolve the active
     // pane now, using the same server/session guard as the interactive client.
-    pub(crate) async fn history(&self, pane: &Pane) -> Result<Vec<String>, String> {
-        let script = format!(
-            "{} && {} capture-pane -p -t '${}:' -S -1000 | tail -c 65536",
-            self.guard(pane),
-            self.base(),
+    pub(crate) async fn local_directory(&self, pane: &Pane) -> Result<std::path::PathBuf, String> {
+        if !self.local() {
+            return Err("Remote path".into());
+        }
+        let action = format!(
+            r#"display-message -p -t '\${}:' '#{{pane_current_path}}'"#,
             pane.session
         );
-        let output = self.execute_raw("ssh", &script).await?;
+        let out = self.run(&Self::guarded(pane, &action)).await?;
+        let path = out.strip_suffix('\n').unwrap_or(&out);
+        if !path.starts_with('/') || path.chars().any(char::is_control) {
+            return Err("Invalid pane directory".into());
+        }
+        Ok(path.into())
+    }
+
+    pub(crate) async fn history(&self, pane: &Pane) -> Result<Vec<String>, String> {
+        // A reconnect must not capture output from a replacement server
+        // that reuses the same numeric session ID.
+        let op = format!(
+            r#"if-shell -F -t '${id}:' '#{{==:#{{pid}}:#{{start_time}}:#{{session_id}},{pid}:{started}:${id}}}' "capture-pane -p -t '\${id}:' -S -1000" | tail -c 65536"#,
+            id = pane.session,
+            pid = pane.server,
+            started = pane.started,
+        );
+        let output = self.run(&op).await?;
+        if output.is_empty() {
+            return Err("History unavailable".into());
+        }
         Ok(output
             .lines()
             .map(|s| s.chars().filter(|c| !c.is_control()).collect())
@@ -475,13 +535,18 @@ impl Host {
         }
     }
 
+    fn attach_action(p: &Pane) -> String {
+        Self::guarded(p, &format!(r#"attach-session -t '\${}'"#, p.session))
+    }
+
+    // Probe client features before selecting the server for the guarded attach.
+    pub fn embedded_attach(&self, p: &Pane) -> String {
+        format!("if {base} -T hyperlinks -V >/dev/null 2>&1; then {base} -T hyperlinks {action}; else {base} {action}; fi",
+            base=self.base(), action=Self::attach_action(p))
+    }
+
     pub fn attach(&self, p: &Pane) -> String {
-        format!(
-            "{} && {} attach-session -t '${}'",
-            self.guard(p),
-            self.base(),
-            p.session
-        )
+        format!("{} {}", self.base(), Self::attach_action(p))
     }
 
     pub async fn run(&self, op: &str) -> Result<String, String> {
@@ -497,7 +562,8 @@ impl Host {
         let request = async {
             let mut cmd = if self.local() {
                 let mut cmd = Command::new("/bin/sh");
-                cmd.env_remove("TMUX")
+                cmd.process_group(0)
+                    .env_remove("TMUX")
                     .env_remove("TMUX_PANE")
                     .args(["-c", script]);
                 cmd
@@ -507,6 +573,7 @@ impl Host {
                     .args(self.ssh_port_args())
                     .args([
                         "-T",
+                        "-x",
                         "-oRemoteCommand=none",
                         "-oBatchMode=yes",
                         "-oStrictHostKeyChecking=yes",
@@ -525,27 +592,51 @@ impl Host {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
-                .map_err(|_| "Cannot start ssh")?;
-            let mut out = Vec::new();
-            let mut err = Vec::new();
+                .map_err(|_| {
+                    if self.local() {
+                        "Cannot start local shell"
+                    } else {
+                        "Cannot start ssh"
+                    }
+                })?;
+            // Declared after child so cancellation kills the local group before
+            // Tokio drops and reaps its leader. Never signal an SSH group.
+            let mut group = LocalGroup(child.id().filter(|_| self.local()));
             let mut stdout = child.stdout.take().unwrap().take(65537);
-            let mut stderr = child.stderr.take().unwrap().take(4096);
-            tokio::try_join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err))
-                .map_err(|_| "SSH read failed")?;
-            drop(stdout);
-            drop(stderr);
-            if out.len() > 65536 {
-                return Err("Output exceeded 64 KiB".to_string());
-            }
-            let status = child.wait().await.map_err(|_| "SSH failed")?;
+            let read_output = async {
+                let mut out = Vec::new();
+                stdout
+                    .read_to_end(&mut out)
+                    .await
+                    .map_err(|_| "Cannot read command output")?;
+                if out.len() > 65536 {
+                    return Err("Output exceeded 64 KiB");
+                }
+                Ok(out)
+            };
+            // Return immediately on overflow so kill_on_drop stops a blocked producer.
+            let (out, err) =
+                tokio::try_join!(read_output, diagnostics(child.stderr.take().unwrap()))?;
+            let status = child
+                .wait()
+                .await
+                .map_err(|_| "Cannot read command exit status")?;
+            group.0 = None;
             if !status.success() {
                 let raw = String::from_utf8_lossy(&err);
                 let reason = crate::connect::failure(&raw, status.code());
-                let details: String = raw
+                let clean: String = raw
                     .chars()
                     .filter(|c| !c.is_control() || *c == '\n')
-                    .take(1024)
                     .collect();
+                let len = clean.chars().count();
+                let details = if len > 1024 {
+                    let head: String = clean.chars().take(510).collect();
+                    let tail: String = clean.chars().skip(len - 509).collect();
+                    format!("{head}\n...\n{tail}")
+                } else {
+                    clean
+                };
                 return Err(format!("{reason}\nExit {status}\n{}", details.trim()));
             }
             Ok(String::from_utf8_lossy(&out).into_owned())
@@ -601,13 +692,17 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+        assert_eq!(out.stderr, b"ps\ncapture\n");
         let inventory = String::from_utf8(out.stdout).unwrap();
         assert!(!inventory.contains("private"));
-        let panes: Vec<_> = inventory
+        let mut panes: Vec<_> = inventory
             .lines()
             .map(|s| parse_sample(s).unwrap())
             .collect();
+        let linked = panes.pop().unwrap();
+        assert_eq!(linked.session, 9);
+        assert_eq!(linked.event, panes[0].event);
+        assert_eq!(linked.work, panes[0].work);
         assert!(panes.iter().all(|p| p.title == "dev|test"));
         assert_eq!(
             panes.iter().map(|p| p.event.as_str()).collect::<Vec<_>>(),
@@ -707,11 +802,16 @@ mod tests {
             tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
         };
         let mut pane = parse("321 $0 @1 %3 10 20 0\t\tbash\ttest").unwrap();
+        assert_eq!(
+            host.local_directory(&pane).await.unwrap(),
+            std::path::Path::new("/tmp/project with spaces")
+        );
         let lines = host.history(&pane).await.unwrap();
         assert_eq!(lines.last().unwrap(), "last line");
         assert!(lines.len() > 600 && lines.len() < 700);
         pane.started += 1;
         assert!(host.history(&pane).await.is_err());
+        assert!(host.local_directory(&pane).await.is_err());
     }
 
     #[test]
@@ -771,6 +871,35 @@ mod tests {
         assert!(parse_destination("server;id", "").is_err());
     }
 
+    #[tokio::test]
+    async fn aborting_a_local_probe_stops_its_pipeline() {
+        let dir = std::env::temp_dir().join(format!("muxroost-local-probe-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let root = shlex::try_quote(dir.to_str().unwrap()).unwrap();
+        let script =
+            format!("cd {root} && (echo ready > ready; sleep 0.4; echo leaked > leaked) | cat");
+        let host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: None,
+            tmux_path: None,
+        };
+        let probe = tokio::spawn(async move { host.execute_raw("unused", &script).await });
+        timeout(Duration::from_secs(3), async {
+            while !dir.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        probe.abort();
+        assert!(probe.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        assert!(!dir.join("leaked").exists());
+        std::fs::remove_file(dir.join("ready")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn untrusted_names() {
         for s in ["-oProxyCommand", "a;id", "bad host", "", "a\nb", "$(cmd)"] {
@@ -786,9 +915,15 @@ mod tests {
             tmux_path: None,
         };
         let p = parse("123 $2 @1 %3 100 200 0\t\tbash\tname with spaces").unwrap();
-        assert!(h
-            .attach(&p)
-            .ends_with("tmux -L work attach-session -t '$2'"));
+        let attach = shlex::split(&h.attach(&p)).unwrap();
+        assert!(attach.ends_with(&[
+            "if-shell".into(),
+            "-F".into(),
+            "-t".into(),
+            "$2:".into(),
+            "#{==:#{pid}:#{start_time}:#{session_id},123:100:$2}".into(),
+            "attach-session -t '$2'".into()
+        ]));
         assert!(parse("123 $2; @1 %3 shell").is_none());
     }
 }
@@ -833,6 +968,44 @@ async fn openssh_recovery() {
     std::fs::remove_file(offline).unwrap();
     let rows = probe("fixture").await.unwrap();
     assert_eq!(parse_sample(rows.trim()).unwrap().pane, 3);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn verbose_ssh_does_not_block_or_hide_authentication_errors() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock-ssh.sh");
+    let mut host = Host {
+        alias: "noisy".into(),
+        port: None,
+        socket: None,
+        tmux_path: None,
+    };
+    assert_eq!(host.execute_raw(fixture, "probe").await.unwrap(), "ready\n");
+    host.alias = "noisy-denied".into();
+    let err = host.execute_raw(fixture, "probe").await.unwrap_err();
+    assert_eq!(err.lines().next(), Some("SSH authentication failed"));
+    assert!(err.contains("Permission denied") && err.len() < 1200);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn oversized_ssh_output_stops_without_waiting_for_stderr() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock-ssh.sh");
+    let mut host = Host {
+        alias: "exact".into(),
+        port: None,
+        socket: None,
+        tmux_path: None,
+    };
+    assert_eq!(
+        host.execute_raw(fixture, "probe").await.unwrap().len(),
+        65536
+    );
+    host.alias = "oversized".into();
+    assert_eq!(
+        host.execute_raw(fixture, "probe").await.unwrap_err(),
+        "Output exceeded 64 KiB"
+    );
 }
 
 #[cfg(test)]
@@ -896,14 +1069,8 @@ async fn disposable_local_server() {
     // Keep a control-mode client attached while creating detached work.
     let mut client = Command::new("tmux")
         .env_remove("TMUX")
-        .args([
-            "-L",
-            host.socket.as_deref().unwrap(),
-            "-C",
-            "attach-session",
-            "-t",
-            "$0",
-        ])
+        .args(["-L", host.socket.as_deref().unwrap(), "-C"])
+        .args(shlex::split(&Host::attach_action(&pane)).unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .kill_on_drop(true)

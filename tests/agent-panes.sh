@@ -1,11 +1,16 @@
 # Simulated processes and tmux panes for the actual inventory script.
 ps() {
-    case "$3" in
-        pts/3) echo 'Sl+ bun /bin/nax chat' ;;
-        pts/4) echo 'S+ node /bin/unrelated.js private-argument' ;;
-        pts/5) echo 'S+ /opt/bun /bin/nax.js run feature private-argument' ;;
-        pts/6) echo 'S node /bin/codex' ;;
-    esac
+    echo ps >&3
+    for id in 3 4 5 6; do
+        case ",$3," in *,pts/$id,*) ;; *) continue ;; esac
+        printf 'pts/%s ' "$id"
+        case "pts/$id" in
+            pts/3) echo 'Sl+ bun /bin/nax chat' ;;
+            pts/4) echo 'S+ node /bin/unrelated.js private-argument' ;;
+            pts/5) echo 'S+ /opt/bun /bin/nax.js run feature private-argument' ;;
+            pts/6) echo 'S node /bin/codex' ;;
+        esac
+    done
 }
 
 fixture() {
@@ -21,10 +26,11 @@ fixture() {
             if [ "$id" = 15 ]; then dead=1; fi
             printf '/dev/pts/%s|%s|%%%s|%s|%s|321 $0 @1 %%%s 10 20 0\t%s\t%s\tdev|test\n' "$id" "$dead" "$id" "$cmd" "$event" "$id" "$event" "$cmd"
         done
+        printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
     case "$4" in
-        %1) printf 'Working (4s • esc to interrupt)\n› private-text\n' ;;
+        %1) echo capture >&3; printf 'Working (4s • esc to interrupt)\n› private-text\n' ;;
         %2) printf 'Do you want to proceed?\n❯ 1. Yes\n' ;;
         %3) echo '/ commands · shift+tab to cycle' ;;
         %5) echo 'Executing story private-text' ;;

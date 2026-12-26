@@ -2,6 +2,10 @@
 
 ## 0.4.0-preview.2 (unreleased)
 
+- Click terminal links to review them, including Codex file references with line numbers. Ctrl+click on Linux or Cmd+click on macOS opens visible web addresses directly.
+- Release terminal workers and PTYs when hidden clients exit. Bound terminal editing operations, recycle hyperlink rows and use tmux for scrollback.
+- Disable X11 forwarding on background SSH checks and verify tmux identity on the connection that attaches or reads the pane directory.
+- Cancel local probe pipelines together, limit simultaneous polls, share session rows between views and bound the OpenCode status queue.
 - Keep mutes and stars across temporary poll failures, separate agent transitions and prevent suppressed alerts from hiding turn endings.
 - Keep spaces in command names from shifting command text into notification titles.
 - Add Copy attach to the preview, report external launcher failures and discard pending input after a terminal disconnect.

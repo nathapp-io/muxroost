@@ -37,6 +37,14 @@ Embedded terminals follow application cursor mode for arrows, Home and End. When
 
 When the terminal detects a disconnect, it stops accepting input and clears any paste awaiting review. Close the tab and open a fresh attachment. Check the session before repeating a command because some input may already have reached the host.
 
+### Terminal links
+
+In full and compact terminals, hover to underline a link and see its destination. Click to review the target and choose **Open** or **Cancel**. **Ctrl+click** on Linux or **Cmd+click** on macOS opens a visible HTTP or HTTPS address directly. Hidden destinations and local files always require confirmation. Dragging still selects text.
+
+Local Codex references such as `src/main.rs:42:7` and `README.md#L12` open the file in its default application. The line and column are removed before opening. Bare filenames such as `README.md` are also recognized.
+
+Local tabs recognize absolute paths, `~/`, paths such as `./docs/index.html`, and local `file:///` URLs. Relative paths use the active tmux pane’s current directory at click time. SSH tabs only open web links. MuxRoost requests OSC 8 hyperlink support when attaching its embedded client. The application and tmux must both preserve the destination. A label alone cannot recover a missing URL. Plain-text history can still detect visible paths, web addresses and Markdown links.
+
 ### Terminal scrolling
 
 In full and compact terminals, use the mouse wheel or trackpad over the terminal. A focused application that requests mouse reporting handles the wheel itself. Otherwise MuxRoost reads the active tmux pane’s history on demand. **Page Up**, **Page Down**, **↑** and **↓** go directly to the terminal application, including when you hold Shift. Wheel back to the bottom, press **Esc** or click **Live** to leave a wheel snapshot. Typing or pressing a navigation key also returns to live input.
@@ -44,6 +52,8 @@ In full and compact terminals, use the mouse wheel or trackpad over the terminal
 The plain-text snapshot is limited to 1,000 previous lines and 64 KiB including the visible screen. It stays in memory while you read. Fetching it does not move other tmux clients into copy mode. A full-screen application may keep its own history outside tmux. In that case use its scrolling controls.
 
 ### SSH recovery
+
+Background inventory, previews and tmux commands disable SSH agent, port and X11 forwarding. X11 forwarding lets remote graphical programs display windows on your desktop. Interactive terminal attachments continue to use your OpenSSH forwarding preferences.
 
 Select a host to see its last sync and retry countdown. A network failure delays only that host. Retries start at six seconds and double up to one minute. Mini and minimized windows wait at least ten seconds. A successful inventory resets the delay. **Retry** checks immediately.
 

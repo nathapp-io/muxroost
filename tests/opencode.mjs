@@ -24,6 +24,37 @@ with open(os.path.join(os.environ['HOME'], 'events'), 'a') as f:
   await Promise.all(events.map(type => plugin.event({event: {type, properties: {status: {type:'busy'}}}})));
   assert.deepEqual(readFileSync(join(home, 'events'), 'utf8').trim().split('\n'),
     ['idle','working','waiting','working','error','idle','clear']);
+  const emit = (type, sessionID, extra = {}) =>
+    plugin.event({event: {type, properties: {sessionID, ...extra}}});
+  const status = (id, type) => emit('session.status', id, {status: {type}});
+  const history = () => readFileSync(join(home, 'events'), 'utf8').trim().split('\n').slice(7);
+  await status('parent', 'busy');
+  await emit('session.created', 'child');
+  await status('child', 'busy');
+  await emit('question.asked', 'parent', {id: 'q1'});
+  await emit('permission.asked', 'child', {id: 'p1'});
+  await status('parent', 'busy');
+  await emit('question.replied', 'parent', {requestID: 'q1'});
+  assert.deepEqual(history(), ['working', 'waiting']);
+  await emit('permission.replied', 'child', {requestID: 'p1'});
+  await emit('session.idle', 'parent');
+  await emit('session.deleted', 'parent');
+  assert.deepEqual(history(), ['working', 'waiting', 'working']);
+  await emit('question.asked', 'child', {id: 'q2'});
+  await emit('question.rejected', 'child', {requestID: 'q2'});
+  await status('child', 'idle');
+  await emit('session.idle', 'child');
+  await status('child', 'retry');
+  await emit('session.deleted', 'child');
+  assert.deepEqual(history(), ['working', 'waiting', 'working', 'waiting', 'working', 'idle', 'working', 'clear']);
+  const before = history().length;
+  const burst = Array.from({length: 200}, (_, i) => status('burst', i % 2 ? 'idle' : 'busy'));
+  burst.push(emit('question.asked', 'burst', {id: 'question'}));
+  await Promise.all(burst);
+  assert.ok(history().length - before <= 9);
+  assert.equal(history().at(-1), 'waiting');
+  await emit('session.deleted', 'burst');
+  assert.equal(history().at(-1), 'clear');
 } finally {
   rmSync(home, {recursive:true,force:true});
 }
