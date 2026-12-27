@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+ <title>MuxRoost — Dusk</title>
+ <rect width="128" height="128" rx="30" fill="#252140"/>
+ <path fill="#FF986A" d="M18 26Q44 28 64 39Q84 28 110 26V58Q110 94 64 110Q18 94 18 58Z"/>
+ <path fill="#FFF2D9" d="M64 97C45 85 28 76 28 58C28 39 50 35 64 55C78 35 100 39 100 58C100 76 83 85 64 97"/>
+ <g fill="#252140">
+  <ellipse cx="46" cy="60" rx="7" ry="10"/><ellipse cx="82" cy="60" rx="7" ry="10"/>
+  <path d="M56 74L64 69L72 74L64 86Z"/>
+ </g>
+</svg>
