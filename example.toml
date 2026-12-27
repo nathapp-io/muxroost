@@ -1,5 +1,6 @@
-# Copy to muxroost.toml and use only profiles you trust.
-# terminal = "xterm" # Linux executable supporting -e
+# Pass this file explicitly with muxroost /path/to/muxroost.toml.
+# Replace dev-box with a trusted SSH alias or hostname. Omit credentials.
+# terminal = "xterm" # Linux executable supporting -e for this launch only
 [[hosts]]
 alias = "dev-box"
 # port = 2222 # Optional SSH port. Omit to use your SSH config.

@@ -13,7 +13,41 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 1. Repository | Public nathapp-io/muxroost, README, Cargo, ignore rules, contribution guide and CI | Initialized |
 | 2. Architecture | Native Rust application, OpenSSH transport, terminal architecture below | Selected for prototype |
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
-| 4. Tracking | Six GitHub milestones, nine feature issues and #1 release checklist | Created and assigned |
+| 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#21](https://github.com/nathapp-io/muxroost/issues/21) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
+
+## 0.4.0-preview.2 release checks
+
+Local Linux x86_64 audit updated on 27 December 2026. No Git commit ID was available in this workspace. Repeat the checks on the release commit before publishing.
+
+| Check | Evidence | Remaining work |
+|---|---|---|
+| Settings and privacy | Regression tests covered blocked profile edits, restored settings, invalid launch files and exclusion of temporary profile data, preview text and event history from saved preferences. | Check the packaged app with a clean profile and an existing profile. |
+| Application and SSH | The regular and release suites each reported 164 passed and 4 ignored. Both private OpenSSH tests and the font test passed separately. Formatting, Clippy, Python hooks and OpenCode plugin tests passed. | The sandbox denied tmux sockets, blocking the disposable server, agent events and tmux integration tests. Rerun these and the native X11, Wayland and macOS checks. |
+| Distribution | Linux release build, archive checksum, packaged file checks, clean install and reinstall passed in temporary user directories. The release script passed against a mock publisher. | Check fresh machines, macOS packaging and the release tag. No publication was performed during this audit. |
+| Performance | The 26 December Linux X11 build passed the 30-pane inventory, idle CPU (0.293% of one core) and job survival (30/30) checks. Median time for 100 headless frames over seven release runs was 6.44 ms for Mini with 30 simulated sessions and 12.54 ms for a 140 × 42 terminal. | Live checks remain pending for the 27 December rebuild (`859e1ac3…`). Measure preview latency and complete a 24-hour soak to assess memory growth and job survival. |
+
+### Native Linux idle check
+
+On 26 December 2026, the Linux x86_64 candidate (SHA256 `550bde5ae9cbdce74fa8abba76070efc7916d505ca4c3b733365363ba7b96962`) ran on X11 with tmux 3.4. The installed binary had the same digest. The first inventory query completed in 0.60 seconds. During the 300-second measurement, main-process CPU averaged 0.293% of one logical core against a target below 2%. RSS started at 175.14 MiB and ended at 174.39 MiB. The run recorded 101 inventory queries including warmup. All 30 jobs survived app termination.
+
+The separate 24-hour run was cancelled on request at 23:24 MYT on 26 December after about two minutes. Run `native-20261226-231747-iqieX2` provides no full-day stability verdict.
+
+### Earlier performance evidence
+
+[PR #19](https://github.com/nathapp-io/muxroost/pull/19) recorded three five-minute runs on Ubuntu 24.04 with Xvfb and software rendering. Main-process CPU fell from 6.403% to 3.693% to [1.273% of one core](https://github.com/nathapp-io/muxroost/actions/runs/51625096914). All 30 tmux jobs survived each run. The last run recorded 101 inventory queries and RSS rose by 444 KiB. It met the idle CPU target in CI.
+
+Four local monitoring logs from 25 December ended when their monitored process exited. The longest covered 3 hours 18 minutes. None recorded a complete 24-hour session or a candidate binary checksum. Keep the physical desktop and full-day checks open.
+
+### Candidate smoke test
+
+1. Verify the archive checksum, install the candidate and confirm the version in Settings. Check saved profiles and test a launch-file override followed by a normal launch.
+2. Collapse a host in Mini and trigger a waiting session on it. Verify that the alert stays above the host list, shortcuts skip hidden rows and the disconnected host heading remains visible. Use disposable local and SSH sessions. Search in Mini, expanded and split views. Check clipboard input, Unicode, mouse scrolling and links. Rename a session and verify attached clients, protection and tab identity.
+3. Exercise Codex, Claude Code, nax and OpenCode. Check permission prompts, completion and muted sessions. Confirm history opens the original session and clears on restart. Verify desktop clicks in both views. Check friendly host labels and agent badges on a Linux desktop that supports notification icons.
+4. Follow the P0–P5 checks below, including physical display recovery, SSH interruption, job survival and the controlled soak. Record platform, build, pass or failure and remaining risks without terminal output or private host names.
+
+## Implementation verification
+
+On 27 December 2026, review of the merged work for #2–#9 confirmed successful Desktop runs for [X11 focus and recovery](https://github.com/nathapp-io/muxroost/actions/runs/51588999270), [SSH recovery](https://github.com/nathapp-io/muxroost/actions/runs/51599551027), [tmux inventory and creation](https://github.com/nathapp-io/muxroost/actions/runs/51602667824), [terminal handoff](https://github.com/nathapp-io/muxroost/actions/runs/51605297353) and [agent events](https://github.com/nathapp-io/muxroost/actions/runs/51612638975). Record release-build reruns and the remaining P0–P4 checks below in [#21](https://github.com/nathapp-io/muxroost/issues/21).
 
 ## P0 desktop acceptance
 
@@ -24,13 +58,13 @@ Headless tests cover global shortcuts without focus requests, display shrink aft
 
 ## P1 SSH acceptance
 
-Run `sh tests/ssh-probe.sh` on Linux with the OpenSSH client and server installed. It uses disposable keys and one-shot sshd processes over pipes. Checks cover unknown and changed keys, denied login, concurrent healthy and offline hosts, and recovery against a fixed inventory. Rust tests cover quoted aliases, retry delays, paused connections and simulated suspend.
+Run `sh tests/ssh-probe.sh` on Linux with the OpenSSH client and server installed. It uses disposable keys and one-shot sshd processes over pipes. Checks cover unknown and changed keys, denied login, concurrent healthy and offline hosts, and recovery against a fixed inventory after 1 MiB of diagnostics. Mock probes check the 64 KiB output boundary and authentication errors after long diagnostics. Rust tests cover quoted aliases, retry delays, paused connections and simulated suspend.
 
 For [#4](https://github.com/nathapp-io/muxroost/issues/4), verify two real SSH destinations on Linux and macOS. Interrupt one route, then suspend and restore the desktop. Record retry timing, unaffected host behavior, any prompts and tmux job survival. Confirm a manually disconnected host remains disconnected and no input is replayed.
 
 ## P2 inventory and creation acceptance
 
-The disposable tmux test in `scripts/verify.sh` covers identical session names on two sockets, linked and unlinked panes, a 30-pane inventory, stale server IDs and creation while a control-mode client is attached. Local fixtures bound previews to 100 lines and 64 KiB and simulate a committed session with a missing acknowledgement. Confirm the same cases across two real SSH hosts with server restart and connection loss before closing [#5](https://github.com/nathapp-io/muxroost/issues/5) and [#6](https://github.com/nathapp-io/muxroost/issues/6).
+The disposable tmux test in `scripts/verify.sh` covers identical session names on two sockets, linked and unlinked panes, a 30-pane inventory, stale server IDs and creation while a control-mode client is attached. Local fixtures bound previews to 100 lines and 64 KiB and simulate a committed session with a missing acknowledgement. Confirm the same cases across two real SSH hosts with server restart and connection loss in [#21](https://github.com/nathapp-io/muxroost/issues/21) for the work from #5 and #6.
 
 ## P3 terminal acceptance
 
@@ -54,7 +88,7 @@ Linux startup now defers large and maximized window restoration until after the 
 
 Headless tests cover Mini position requests, expanded size recovery, tab cycling and the new-session shortcut. Verify placement and tab close control sizing on a physical desktop.
 
-Codex, Claude Code and nax status detection now runs on the tmux host during polling. Simulated inventories cover foreground wrappers, visible prompts, fallback, event precedence and batch completion. Real turns over SSH and macOS process matching still need verification.
+Codex, Claude Code, nax and OpenCode status detection now runs on the tmux host during polling. Simulated inventories cover foreground wrappers, visible prompts, fallback, event precedence and batch completion. Real turns over SSH and macOS process matching still need verification.
 
 Headless tests cover Mini elapsed time, reuse of open terminals and rejection of outdated notification targets with the tray disabled. Verify actual notification clicks on Linux and the bundled macOS app.
 
@@ -111,7 +145,7 @@ The P0–P5 milestones below track release evidence separately from the redesign
 | P2 Sessions | [#5](https://github.com/nathapp-io/muxroost/issues/5) | Search, named sockets, pane snapshots | Linked window deduplication, stale server generation and unusual names |
 | P2 Sessions | [#6](https://github.com/nathapp-io/muxroost/issues/6) | Detached session and window creation | Validate races on remote restart and lost replies |
 | P3 Terminals | [#7](https://github.com/nathapp-io/muxroost/issues/7) | External adapters and copy attach | Verify desktop launch, shared connections and quit behavior |
-| P3 Terminals | [#8](https://github.com/nathapp-io/muxroost/issues/8) | Embedded PTY tabs, resize, scrollback, basic input | Verify live Codex links and disconnect cleanup on Linux and macOS after headless PTY tests |
+| P3 Terminals | [#8](https://github.com/nathapp-io/muxroost/issues/8) | Embedded PTY tabs, resize, scrollback, basic input | Check editors, wide characters, keyboard shortcuts, disconnect and tab cleanup |
 | P4 Alerts | [#9](https://github.com/nathapp-io/muxroost/issues/9) | Optional pane events, quiet setting, agent and session notifications | Versioned OpenCode, Codex and Claude Code adapters, per-session mute and cooldown |
 | P5 Distribution | [#10](https://github.com/nathapp-io/muxroost/issues/10) | Locked builds, isolated installs and Linux 30-pane smoke test | Clean machines, signing decision, native performance and 24-hour soak evidence |
 
@@ -120,7 +154,7 @@ The P0–P5 milestones below track release evidence separately from the redesign
 This consolidates the earlier monitoring plan and SSH proposal. SSH and both terminal modes are in the first release. No separate daemon, WebView, cloud service or remote agent installation is required for basic use.
 
 1. **Desktop** — Rust with eframe/egui. Keep network tasks on Tokio workers. Only user actions may activate the app or open a terminal. Prefer ordinary windows if the compositor declines pinning. Hidden sessions remain owned by tmux.
-2. **Transport** — System OpenSSH uses existing trusted config. TOML holds aliases, optional tmux socket names and the Linux terminal executable. Use non-interactive inventory, no automatic trust changes, SSH agent and X11 forwarding disabled during polling and bounded subprocess reads. Interactive SSH uses a separate PTY.
+2. **Transport** — System OpenSSH uses existing trusted config. TOML holds aliases, optional tmux socket names and the Linux terminal executable. Use non-interactive inventory, no automatic trust changes, SSH agent forwarding disabled during polling and bounded subprocess reads. Interactive SSH uses a separate PTY.
 3. **Identity** — Track host, socket, server PID, session, window and pane IDs. Check identity before actions. The guarded commands check the server start time and PID on the destination. Treat untrusted names as display data.
 4. **Interaction** — portable-pty plus vt100 provides the first embedded screen. Evaluate alacritty_terminal if editor and Unicode tests expose gaps. No transcript persistence or remote clipboard control. External sessions launch through Terminal.app or a configured Linux executable.
 5. **Evidence** — `@muxroost` is an optional pane option with `working`, `waiting`, `done`, `idle` or `error` followed by a colon and event ID. Polling can miss short events. Require explicit lifecycle evidence from future adapters and never infer success from output. Include the agent and session name in alerts. Omit terminal content and connection details.
@@ -132,6 +166,10 @@ This consolidates the earlier monitoring plan and SSH proposal. SSH and both ter
 Build with `cargo build --release --locked`, then run `sh scripts/package.sh` and `sh tests/package.sh`. The latter checks the checksum and installs twice into a temporary home. Linux CI also launches the installed binary on Xvfb and checks that it polls 30 panes and the same jobs survive termination. macOS CI verifies the installed ad hoc signature. The preview has no notarization or Developer ID signature. Linux provides SHA256 checksums without a detached signature.
 
 On fresh Ubuntu and macOS machines, follow the README with downloaded artifacts. Record the archive digest, desktop, dependencies, security prompts, launcher behavior, version, reinstall and uninstall results in #10. Preserve default security settings. A temporary home on a build runner cannot expose all missing runtime dependencies or Gatekeeper behavior.
+
+Run `cargo test --release --locked mini_thirty -- --nocapture` to exercise 30 simulated sessions on five hosts. The test rotates a waiting session across hosts for 100 frames and verifies that alerts stay first, collapsed groups stay hidden and the first nine shortcuts remain distinct.
+
+For a repeatable terminal rendering check, run `cargo test --release --locked uniform_terminal -- --nocapture`. It measures 100 headless egui frames with a solid terminal background. Compare runs on the same machine. It excludes GPU presentation, SSH and PTY output processing. Use the desktop soak below for idle CPU and memory evidence.
 
 Run the following from the matching source checkout in a disposable desktop account with tmux installed. Quit other MuxRoost instances, keep the dashboard visible and prevent sleep. On macOS use `$HOME/Applications/MuxRoost.app/Contents/MacOS/muxroost` for the binary.
 

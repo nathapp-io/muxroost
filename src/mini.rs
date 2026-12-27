@@ -53,9 +53,151 @@ fn terminal_shortcut(
     })
 }
 
+// None sorts before every host, keeping unmuted alerts together.
+fn section(row: &sessions::Row) -> Option<usize> {
+    (!row.needs).then_some(row.key.host)
+}
+
+fn host_id(host: &Host) -> egui::Id {
+    egui::Id::new((
+        "mini-host",
+        &host.alias,
+        host.port,
+        &host.socket,
+        &host.tmux_path,
+    ))
+}
+
+struct MiniGroup<'a> {
+    host: Option<usize>,
+    rows: &'a [sessions::Row],
+    collapsed: bool,
+    alerts: usize,
+}
+
+impl<'a> MiniGroup<'a> {
+    fn visible(&self) -> &'a [sessions::Row] {
+        if self.collapsed {
+            &[]
+        } else {
+            self.rows
+        }
+    }
+
+    fn header(&self, ui: &mut egui::Ui, app: &App) {
+        let rect = ui.allocate_space(vec2(ui.available_width(), SECTION)).1;
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let painter = ui.painter();
+        let mut left = rect.left_center() + vec2(12., 0.);
+        let (name, summary, color) = if let Some(index) = self.host {
+            let server = &app.servers[index];
+            let name = app.prefs.host_label(&server.host);
+            let id = host_id(&server.host);
+            let count = self.rows.len();
+            let status = match server.status.as_str() {
+                "Online" | "Connecting" | "Disconnected" => server.status.as_str(),
+                "No server" => "No tmux server",
+                _ if server.paused => "Paused",
+                _ => "Offline",
+            };
+            let color = dashboard::tone(&server.status);
+            let mut summary = status.to_owned();
+            if count > 0 {
+                summary.push_str(&format!(" · {count}"));
+            }
+            if self.alerts > 0 {
+                let noun = if self.alerts == 1 { "alert" } else { "alerts" };
+                summary.push_str(&format!(" · {} {noun}", self.alerts));
+            }
+            let mut hint = format!("{name} · {}", server.status);
+            if count > 0 {
+                let active = self.rows.iter().filter(|row| is_active(row)).count();
+                hint.push_str(&format!(" · {active} active"));
+            }
+            if let Some(retry) = server.retry_status(Instant::now()) {
+                hint.push_str(&format!(" · {retry}"));
+            }
+            let sense = if count > 0 {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let response = ui.interact(rect, id, sense);
+            let highlighted = count > 0 && (response.hovered() || response.has_focus());
+            painter.rect_filled(
+                rect,
+                0,
+                if highlighted {
+                    EDGE
+                } else {
+                    DIM.gamma_multiply(0.08)
+                },
+            );
+            if count > 0 {
+                let action = if self.collapsed { "Expand" } else { "Collapse" };
+                hint = format!("{action} {hint}");
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &hint)
+                });
+                if response.clicked() {
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(id, !self.collapsed));
+                    ui.ctx().request_repaint();
+                }
+                let axis = if self.collapsed {
+                    vec2(1., 0.)
+                } else {
+                    vec2(0., 1.)
+                };
+                let tip = left + axis * 2.;
+                let base = left - axis * 2.;
+                let side = axis.rot90() * 4.;
+                painter.add(egui::Shape::line(
+                    vec![base + side, tip, base - side],
+                    egui::Stroke::new(1.5_f32, DIM),
+                ));
+            }
+            response.on_hover_text(hint);
+            left.x += 14.;
+            painter.circle_filled(left, 3.5, color);
+            left.x += 10.;
+            (name, summary, color)
+        } else {
+            painter.rect_filled(rect, 0, GOLD.gamma_multiply(0.08));
+            ("Needs attention".into(), self.rows.len().to_string(), GOLD)
+        };
+        let count_rect = painter.text(
+            rect.right_center() - vec2(12., 0.),
+            egui::Align2::RIGHT_CENTER,
+            summary,
+            egui::FontId::proportional(12.),
+            color,
+        );
+        let mut clip = rect;
+        clip.max.x = count_rect.left() - 10.;
+        painter.with_clip_rect(clip).text(
+            left,
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(12.),
+            if self.host.is_some() {
+                theme::INK
+            } else {
+                GOLD
+            },
+        );
+    }
+}
+
+fn is_active(row: &sessions::Row) -> bool {
+    matches!(row.state.as_str(), "working" | "active" | "background")
+}
+
 fn order_rows(rows: &mut [sessions::Row]) {
     // Stable within each group so polling does not shuffle equivalent rows.
-    rows.sort_by_key(|row| (!row.needs, !row.pinned));
+    rows.sort_by_key(|row| (section(row), !row.pinned));
 }
 
 fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
@@ -63,6 +205,7 @@ fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
     let color = match agent {
         "Claude Code" => Color32::from_rgb(255, 153, 102),
         "Codex" => theme::INK,
+        "OpenCode" => Color32::from_rgb(102, 198, 255),
         "nax" => Color32::from_rgb(191, 155, 255),
         _ => DIM,
     };
@@ -79,6 +222,19 @@ fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
                 let ray = Vec2::angled(i as f32 * std::f32::consts::TAU / 12. + 0.15);
                 line(ray * 1.5, ray * if i % 2 == 0 { 9. } else { 7. });
             }
+        }
+        "OpenCode" => {
+            p.rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(15.)),
+                2,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            p.rect_filled(
+                Rect::from_center_size(center + vec2(0., 2.), vec2(7., 4.)),
+                0,
+                color,
+            );
         }
         "nax" => {
             for x in [-7., 0.] {
@@ -116,6 +272,7 @@ fn status_badge(p: &egui::Painter, row: Rect, state: &str) {
     let dot = badge.left_center() + vec2(12., 0.);
     if matches!(state, "working" | "waiting" | "background")
         && p.is_visible()
+        && p.clip_rect().intersects(badge)
         && !p.ctx().input(|i| i.viewport().minimized == Some(true))
     {
         let phase = p.ctx().input(|i| (i.time * 3.6).sin() as f32 * 0.5 + 0.5);
@@ -124,7 +281,7 @@ fn status_badge(p: &egui::Painter, row: Rect, state: &str) {
             5. + 2. * phase,
             color.gamma_multiply(0.30 - 0.15 * phase),
         );
-        p.ctx().request_repaint_after(Duration::from_millis(66));
+        p.ctx().request_repaint_after(Duration::from_millis(125));
     }
     p.circle_filled(dot, 3., color);
     p.galley(
@@ -136,9 +293,15 @@ fn status_badge(p: &egui::Painter, row: Rect, state: &str) {
 
 const HEADER: f32 = 56.;
 const ROW: f32 = 44.;
+const SECTION: f32 = 24.;
 
-pub(crate) fn bounds(rows: usize, available: Vec2) -> Vec2 {
-    vec2(380., HEADER + ROW * rows.clamp(1, 8) as f32).min(available)
+fn bounds(rows: usize, sections: usize, available: Vec2) -> Vec2 {
+    let content = if sections == 0 && rows == 0 {
+        ROW
+    } else {
+        SECTION * sections as f32 + ROW * rows as f32
+    };
+    vec2(380., HEADER + content.min(8. * ROW)).min(available)
 }
 
 pub(crate) struct Desktop {
@@ -161,6 +324,13 @@ fn available(ctx: &egui::Context) -> Vec2 {
 }
 
 impl Desktop {
+    pub(crate) fn detach(&mut self, key: sessions::Key) {
+        if self.terminal == Some(key) {
+            self.terminal = None;
+            self.displayed.clear();
+        }
+    }
+
     pub(crate) fn expanded(&self) -> ([f32; 2], bool) {
         ([self.size.x, self.size.y], self.maximized)
     }
@@ -358,6 +528,25 @@ impl App {
         }
     }
 
+    pub(crate) fn pin_tool(&mut self, ui: &mut egui::Ui) {
+        let pinned = self.prefs.pinned;
+        let label = if pinned {
+            "Unpin window"
+        } else {
+            "Pin window on top"
+        };
+        if theme::tool_button(
+            ui,
+            theme::ToolIcon::Pin(pinned),
+            &format!("{label} · {}", self.shortcut(1)),
+            true,
+        )
+        .clicked()
+        {
+            self.toggle_pin(ui.ctx());
+        }
+    }
+
     fn mini_background(&self, color: egui::Color32) -> egui::Color32 {
         if self.prefs.pinned && self.mini.is_some() {
             color.gamma_multiply(f32::from(self.prefs.mini_opacity) / 100.)
@@ -418,24 +607,39 @@ impl App {
                 )
             })
             .unwrap_or_default();
+        use theme::{tool_button, ToolIcon};
+        let mut actions = terminal::ClipboardActions::default();
         egui::TopBottomPanel::top("compact-terminal-header")
             .frame(
                 Frame::new()
                     .fill(self.mini_background(CARD))
-                    .inner_margin(7),
+                    .inner_margin(3),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    back = ui
-                        .button("Back")
-                        .on_hover_text(format!("Sessions · {}", self.shortcut(2)))
-                        .clicked();
-                    expand = ui
-                        .button("Expand")
-                        .on_hover_text(self.shortcut(0))
-                        .clicked();
-                    self.pin_window(ui);
-                    ui.add(egui::Label::new(title).truncate());
+                theme::toolbar_spacing(ui);
+                ui.horizontal(|ui| {
+                    back = tool_button(
+                        ui,
+                        ToolIcon::Back,
+                        &format!("Back to sessions · {}", self.shortcut(2)),
+                        true,
+                    )
+                    .clicked();
+                    expand = tool_button(
+                        ui,
+                        ToolIcon::Expand,
+                        &format!("Expand · {}", self.shortcut(0)),
+                        true,
+                    )
+                    .clicked();
+                    self.pin_tool(ui);
+                    ui.separator();
+                    if let Some(tab) = self.tabs.get_mut(&key) {
+                        actions = tab.controls(ui, &title);
+                        if actions.find {
+                            self.open_find(key, ctx);
+                        }
+                    }
                 });
             });
         if back {
@@ -452,10 +656,11 @@ impl App {
             1.
         };
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(self.mini_background(BG)).inner_margin(8))
+            .frame(Frame::new().fill(self.mini_background(BG)).inner_margin(4))
             .show(ctx, |ui| {
                 let area = ui.available_rect_before_wrap();
-                let active = !dashboard::other_keyboard_focus(ctx)
+                let active = self.dialog.is_none()
+                    && !dashboard::other_keyboard_focus(ctx)
                     && dashboard::terminal_focus(ui, area, false)
                     && ctx.output(|o| o.num_completed_passes == 0)
                     && !ctx.input(|i| {
@@ -464,11 +669,129 @@ impl App {
                             .any(|e| matches!(e, egui::Event::WindowFocused(_)))
                     });
                 if let Some(tab) = self.tabs.get_mut(&key) {
-                    tab.show(ui, active, self.prefs.font_size, opacity);
+                    tab.show_body(ui, active, self.prefs.font_size, opacity, actions);
                 } else {
                     ui.label("Terminal unavailable. Go back to the session list.");
                 }
             });
+    }
+
+    fn mini_row(&self, ui: &mut egui::Ui, index: usize, row: &sessions::Row) -> bool {
+        let rect = ui.allocate_space(vec2(ui.available_width(), ROW)).1;
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let key = row.key;
+        let pane = &row.panes[0];
+        let status_pane = row.panes.iter().find(|p| p.state() == row.state);
+        let agent = status_pane.and_then(Pane::source);
+        let work = sessions::work_counts(std::slice::from_ref(row)).label();
+        let server = &self.servers[key.host];
+        let host = self.prefs.host_label(&server.host);
+        let elapsed = server
+            .timers
+            .get(&key)
+            .map(|(_, since)| elapsed_label(since.elapsed()));
+        let details = [
+            row.needs.then_some(host.as_str()),
+            elapsed.as_deref(),
+            agent,
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let lock = if self.workspace.protected.contains(&key) {
+            "🔒 "
+        } else {
+            ""
+        };
+        let title = format!("{lock}{}", pane.title);
+        let button = ui.interact(rect, ui.id().with(key), egui::Sense::click());
+        let painter = ui.painter();
+        if button.hovered() || button.has_focus() {
+            painter.rect_filled(rect, 0, CARD);
+        } else if row.needs && row.state == "waiting" {
+            painter.rect_filled(rect, 0, GOLD.gamma_multiply(0.05));
+        }
+        painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1_f32, EDGE));
+        if index < 9 {
+            painter.text(
+                rect.left_center() + vec2(13., 0.),
+                egui::Align2::CENTER_CENTER,
+                (index + 1).to_string(),
+                egui::FontId::monospace(12.),
+                DIM,
+            );
+        }
+        agent_icon(
+            painter,
+            rect.left_center() + vec2(40., 0.),
+            agent.unwrap_or(""),
+        );
+        let center = rect.left_center() + vec2(63., 0.);
+        let has_work = !work.is_empty();
+        let badge_space = if !has_work {
+            122.
+        } else {
+            let details = painter.layout_no_wrap(
+                work,
+                egui::FontId::proportional(11.),
+                dashboard::tone("background"),
+            );
+            let width = details.size().x;
+            painter.galley(rect.right_center() - vec2(width + 11., -3.), details, DIM);
+            (width + 18.).max(122.)
+        };
+        let text = painter.with_clip_rect(Rect::from_min_max(
+            rect.min,
+            rect.right_bottom() - vec2(badge_space, 0.),
+        ));
+        text.text(
+            center - vec2(0., if details.is_empty() { 0. } else { 9. }),
+            egui::Align2::LEFT_CENTER,
+            &title,
+            egui::FontId::proportional(14.),
+            theme::INK,
+        );
+        text.text(
+            center + vec2(0., 9.),
+            egui::Align2::LEFT_CENTER,
+            &details,
+            egui::FontId::proportional(12.),
+            DIM,
+        );
+        status_badge(
+            painter,
+            if has_work {
+                rect.translate(vec2(0., -8.))
+            } else {
+                rect
+            },
+            &row.state,
+        );
+        let hint = match row.state.as_str() {
+            "watching" => "Waiting for a second tmux sample",
+            "active" => "Recent tmux activity. Agent progress is unconfirmed.",
+            "quiet" => "No recent tmux activity. A job may still be running.",
+            _ if status_pane.is_some_and(|p| p.event.ends_with("-auto")) => {
+                "Estimated from the visible tmux pane"
+            }
+            _ => "Reported by a pane event",
+        };
+        let label = format!("{title} / {host} · {}\n{hint}", row.state);
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
+        });
+        let shortcut = if index < 9 {
+            format!("{OPEN_MOD}+{} or ", index + 1)
+        } else {
+            String::new()
+        };
+        let button = button.on_hover_text(format!(
+            "{label}\nClick to preview · {shortcut}{OPEN_MOD}+click to open terminal"
+        ));
+        button.clicked()
     }
 
     pub(crate) fn mini_view(&mut self, ctx: &egui::Context) {
@@ -484,58 +807,103 @@ impl App {
             .collect();
         order_rows(&mut rows);
         let needs = rows.iter().filter(|row| row.needs).count();
-        let active = rows
-            .iter()
-            .filter(|row| matches!(row.state.as_str(), "working" | "active" | "background"))
-            .count();
+        let active = rows.iter().filter(|row| is_active(row)).count();
         let totals = sessions::work_counts(&rows).label();
-        let extra = if totals.is_empty() { 0. } else { 20. };
-        let limit = available(ctx);
-        self.mini_size(
-            ctx,
-            (bounds(rows.len(), limit) + vec2(0., extra)).min(limit),
-        );
+        // Keep host headings visible even when a failed poll cleared the inventory.
+        let (alerts, mut rest) = rows.split_at(needs);
+        let mut groups = Vec::with_capacity(self.servers.len() + 1);
+        if !alerts.is_empty() {
+            groups.push(MiniGroup {
+                host: None,
+                rows: alerts,
+                collapsed: false,
+                alerts: needs,
+            });
+        }
+        let mut alert_counts = vec![0; self.servers.len()];
+        for alert in alerts {
+            alert_counts[alert.key.host] += 1;
+        }
+        for (index, server) in self.servers.iter().enumerate() {
+            let end = rest.partition_point(|row| row.key.host == index);
+            let (group, remaining) = rest.split_at(end);
+            rest = remaining;
+            let collapsed = ctx
+                .data(|data| data.get_temp::<bool>(host_id(&server.host)))
+                .unwrap_or(false);
+            groups.push(MiniGroup {
+                host: Some(index),
+                rows: group,
+                collapsed,
+                alerts: alert_counts[index],
+            });
+        }
+        let visible = groups
+            .iter()
+            .map(|group| group.visible().len())
+            .sum::<usize>();
+        self.mini_size(ctx, bounds(visible, groups.len(), available(ctx)));
         let desktop = self.mini.as_mut().unwrap();
         // Resolve digits against the last painted order. A poll can reorder
         // rows before we handle input, or remove the intended session entirely.
         let mut open = ctx.input(|i| terminal_shortcut(i, &desktop.displayed));
-        desktop.displayed = rows.iter().take(9).map(|row| row.key).collect();
+        desktop.displayed = groups
+            .iter()
+            .flat_map(MiniGroup::visible)
+            .take(9)
+            .map(|row| row.key)
+            .collect();
         let mut expand = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         egui::TopBottomPanel::top("mini-header")
-            .exact_height(HEADER + extra)
+            .exact_height(HEADER)
             .frame(
                 Frame::new()
                     .fill(self.mini_background(CARD))
                     .inner_margin(10),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.available_width() >= 360. {
+                theme::toolbar_spacing(ui);
+                ui.horizontal_centered(|ui| {
+                    if ui.available_width() >= 320. {
                         theme::mark(ui);
+                        ui.add_space(4.);
                     }
-                    expand |= ui
-                        .button(egui::RichText::new("Expand").color(MINT))
-                        .on_hover_text(self.shortcut(0))
-                        .clicked();
-                    self.pin_window(ui);
-                    if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
-                        ctx.send_viewport_cmd(Win::Minimized(true));
-                    }
-                    let badge = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("{needs} alerts · {active} active")).color(
-                                if needs > 0 {
-                                    GOLD
-                                } else if active > 0 {
-                                    MINT
-                                } else {
-                                    DIM
-                                },
-                            ),
-                        )
-                        .truncate()
-                        .sense(egui::Sense::drag()),
+                    let width =
+                        (ui.available_width() - 3. * (28. + ui.spacing().item_spacing.x)).max(0.);
+                    let (rect, badge) =
+                        ui.allocate_exact_size(vec2(width, 36.), egui::Sense::drag());
+                    let painter = ui.painter().with_clip_rect(rect);
+                    let noun = if needs == 1 { "alert" } else { "alerts" };
+                    let summary = format!("{needs} {noun} · {active} active");
+                    painter.text(
+                        rect.left_center() - vec2(0., if totals.is_empty() { 0. } else { 9. }),
+                        egui::Align2::LEFT_CENTER,
+                        &summary,
+                        egui::FontId::proportional(14.),
+                        if needs > 0 {
+                            GOLD
+                        } else if active > 0 {
+                            MINT
+                        } else {
+                            DIM
+                        },
                     );
+                    if !totals.is_empty() {
+                        painter.text(
+                            rect.left_center() + vec2(0., 9.),
+                            egui::Align2::LEFT_CENTER,
+                            &totals,
+                            egui::FontId::proportional(12.),
+                            dashboard::tone("background"),
+                        );
+                    }
+                    badge.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Label,
+                            true,
+                            format!("{summary} {totals}"),
+                        )
+                    });
                     if badge
                         .on_hover_cursor(egui::CursorIcon::Grab)
                         .on_hover_text("Drag to move Mini")
@@ -543,120 +911,52 @@ impl App {
                     {
                         ctx.send_viewport_cmd(Win::StartDrag);
                     }
+                    expand |= theme::tool_button(
+                        ui,
+                        theme::ToolIcon::Expand,
+                        &format!("Expand · {}", self.shortcut(0)),
+                        true,
+                    )
+                    .clicked();
+                    self.pin_tool(ui);
+                    if theme::tool_button(ui, theme::ToolIcon::Minimize, "Minimize", true).clicked()
+                    {
+                        ctx.send_viewport_cmd(Win::Minimized(true));
+                    }
                 });
-                if !totals.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&totals)
-                                .size(12.)
-                                .color(dashboard::tone("background")),
-                        )
-                        .truncate(),
-                    );
-                }
             });
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(self.mini_background(BG)))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
-                if rows.is_empty() {
+                if groups.is_empty() {
                     ui.add_sized([ui.available_width(), ROW], egui::Label::new("No sessions"));
                     return;
                 }
                 egui::ScrollArea::vertical()
                     .max_height(8. * ROW)
                     .min_scrolled_height(0.)
-                    .show_rows(ui, ROW, rows.len(), |ui, range| {
-                        for index in range {
-                            let row = &rows[index];
-                            let key = row.key;
-                            let pane = &row.panes[0];
-                            let host = self.prefs.host_label(&self.servers[key.host].host);
-                            let status_pane = row.panes.iter().find(|p| p.state() == row.state);
-                            let agent = status_pane.and_then(Pane::source);
-                            let work = sessions::work_counts(std::slice::from_ref(row)).label();
-                            let host = match agent {
-                                Some(agent) => format!("{agent} · {host}"),
-                                None => host,
-                            };
-                            let host = match self.servers[key.host].timers.get(&key) {
-                                Some((_, since)) => format!("{} · {host}", elapsed_label(since.elapsed())),
-                                None => host,
-                            };
-                            let lock = if self.workspace.protected.contains(&key) {
-                                "🔒 "
-                            } else {
-                                ""
-                            };
-                            let title = format!("{lock}{}", pane.title);
-                            let rect = ui.allocate_space(vec2(ui.available_width(), ROW)).1;
-                            let button = ui.interact(rect, ui.id().with(key), egui::Sense::click());
-                            let painter = ui.painter();
-                            if button.hovered() || button.has_focus() {
-                                painter.rect_filled(rect, 0, CARD);
+                    .show(ui, |ui| {
+                        let mut offset = 0;
+                        for group in groups {
+                            group.header(ui, self);
+                            let visible = group.visible();
+                            for (index, row) in (offset..).zip(visible) {
+                                if self.mini_row(ui, index, row) {
+                                    let key = row.key;
+                                    let pane = &row.panes[0];
+                                    if ui.input(|i| i.modifiers.command) {
+                                        open = Some(key);
+                                    } else {
+                                        self.home(None);
+                                        self.preview_key = Some(key);
+                                        self.watch(key.host, pane.clone());
+                                        expand = true;
+                                    }
+                                }
                             }
-                            painter.hline(
-                                rect.x_range(),
-                                rect.top(),
-                                egui::Stroke::new(1_f32, EDGE),
-                            );
-                            if index < 9 {
-                                painter.text(rect.left_center() + vec2(13.,0.),egui::Align2::CENTER_CENTER,(index+1).to_string(),egui::FontId::monospace(12.), DIM);
-                            }
-                            agent_icon(painter, rect.left_center() + vec2(40., 0.), agent.unwrap_or(""));
-                            let center = rect.left_center() + vec2(63., 0.);
-                            let has_work = !work.is_empty();
-                            let badge_space = if !has_work { 122. } else {
-                                let details = painter.layout_no_wrap(work,egui::FontId::proportional(11.),dashboard::tone("background"));
-                                let width = details.size().x;
-                                painter.galley(rect.right_center() - vec2(width+11.,-3.),details,DIM);
-                                (width+18.).max(122.)
-                            };
-                            let text = painter.with_clip_rect(Rect::from_min_max(
-                                rect.min,
-                                rect.right_bottom() - vec2(badge_space, 0.),
-                            ));
-                            text.text(
-                                center - vec2(0., 9.),
-                                egui::Align2::LEFT_CENTER,
-                                &title,
-                                egui::FontId::proportional(14.),
-                                theme::INK,
-                            );
-                            text.text(
-                                center + vec2(0., 9.),
-                                egui::Align2::LEFT_CENTER,
-                                &host,
-                                egui::FontId::proportional(12.),
-                                DIM,
-                            );
-                            status_badge(painter, if has_work {rect.translate(vec2(0.,-8.))} else {rect}, &row.state);
-                            let hint = match row.state.as_str() {
-                                "watching" => "Waiting for a second tmux sample",
-                                "active" => "Recent tmux activity. Agent progress is unconfirmed.",
-                                "quiet" => "No recent tmux activity. A job may still be running.",
-                                _ if status_pane.is_some_and(|p| p.event.ends_with("-auto")) => "Estimated from the visible tmux pane",
-                                _ => "Reported by a pane event",
-                            };
-                            let label = format!("{title} / {host} · {}\n{hint}", row.state);
-                            button.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    ui.is_enabled(),
-                                    &label,
-                                )
-                            });
-                            let shortcut = if index < 9 {format!("{OPEN_MOD}+{} or ", index+1)} else {String::new()};
-                            let button = button.on_hover_text(format!("{label}\nClick to preview · {shortcut}{OPEN_MOD}+click to open terminal"));
-                            if button.clicked() && ui.input(|i| i.modifiers.command) {
-                                open = Some(key);
-                            } else if button.clicked() {
-                                self.home(None);
-                                self.preview_key = Some(key);
-                                self.watch(key.host, pane.clone());
-                                expand = true;
-                            }
+                            offset += visible.len();
                         }
                     });
             });
@@ -675,6 +975,9 @@ impl App {
     }
 
     pub(crate) fn open_compact(&mut self, key: sessions::Key, pane: &Pane, ctx: &egui::Context) {
+        if key != sessions::Key::of(key.host, pane) {
+            return;
+        }
         if self.ensure_terminal(key.host, pane, ctx).is_some() {
             self.workspace.remember(key);
             let desktop = self.mini.as_mut().unwrap();
@@ -687,8 +990,9 @@ impl App {
             });
             ctx.request_repaint();
         } else {
+            let error = std::mem::take(&mut self.text);
             self.home(None);
-            self.text = "Cannot start terminal.".into();
+            self.text = error;
             self.resize(ctx);
         }
     }
@@ -861,6 +1165,28 @@ mod tests {
         assert_eq!(mini.requested, Some(vec2(640., 396.)));
         assert_eq!(app.mini_background(BG).a(), 217);
         assert!(app.workspace.primary.is_none());
+        theme::install(&ctx);
+        app.prefs.font_size = 14.;
+        let original = app.tabs[&key].name.clone();
+        for width in [640., 380., 300.] {
+            app.tabs.get_mut(&key).unwrap().name = if width == 640. {
+                "mr".into()
+            } else {
+                "long session ".repeat(20)
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(width, 396.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.compact_terminal(ctx, key));
+            let (cols, rows) = app.tabs[&key].grid_size();
+            assert!(rows >= 21, "toolbar wrapped at {width} points");
+            assert!(width < 640. || cols >= 76);
+        }
+        app.tabs.get_mut(&key).unwrap().name = original;
         frame(&mut app, Some((Key::B, ctrl | M::SHIFT)));
         assert!(app.mini.as_ref().unwrap().terminal.is_none());
         assert!(app.tabs.get_mut(&key).unwrap().live());
@@ -880,10 +1206,7 @@ mod tests {
         assert_eq!(app.servers[0].panes.len(), 1);
     }
 
-    #[test]
-    fn mini_displays_unmuted_alerts_first_and_keeps_pins_within_groups() {
-        let ctx = egui::Context::default();
-        let mut app = App::empty(Preferences::default(), vec![], String::new());
+    fn sample_server() -> Server {
         let mut server = Server::new(Host {
             alias: ":local".into(),
             port: None,
@@ -920,6 +1243,138 @@ mod tests {
         );
         server.favorites.extend([1, 4]);
         server.muted.insert(3);
+        server
+    }
+
+    #[test]
+    fn mini_thirty_sessions_keep_alerts_visible_during_host_changes() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        // Five hosts reuse the same six session numbers. Collapse the first
+        // two so their alerts must bypass the hidden rows to remain reachable.
+        for slot in 0..5 {
+            let mut server = sample_server();
+            server.slot = slot;
+            server.host.alias = format!("fixture-{slot}");
+            if slot < 2 {
+                ctx.data_mut(|data| data.insert_temp(host_id(&server.host), true));
+            }
+            for pane in &mut server.panes {
+                pane.event = "working:codex-auto".into();
+            }
+            app.servers.push(server);
+        }
+        let _ = ctx.run(Default::default(), |ctx| app.resize(ctx));
+        let frame = |app: &mut App| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(380., 408.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.mini_view(ctx));
+        };
+        frame(&mut app);
+        let start = Instant::now();
+        for step in 0..100 {
+            let waiting = step % app.servers.len();
+            for (slot, server) in app.servers.iter_mut().enumerate() {
+                server.panes[0].event = if slot == waiting {
+                    "waiting:codex-auto"
+                } else {
+                    "working:codex-auto"
+                }
+                .into();
+            }
+            frame(&mut app);
+            let displayed = &app.mini.as_ref().unwrap().displayed;
+            assert_eq!(
+                displayed[0],
+                sessions::Key::of(waiting, &app.servers[waiting].panes[0])
+            );
+            assert!(displayed[1..].iter().all(|key| key.host >= 2));
+            assert_eq!(displayed.iter().collect::<HashSet<_>>().len(), 9);
+        }
+        eprintln!(
+            "Mini: 30 sessions across 5 hosts, 100 frames in {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn collapsing_host_keeps_alerts_and_renumbers_visible_rows() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let local = sample_server();
+        let id = host_id(&local.host);
+        let mut remote = sample_server();
+        remote.host.alias = "remote".into();
+        remote.panes.truncate(2);
+        app.servers.extend([local, remote]);
+        let _ = ctx.run(Default::default(), |ctx| app.resize(ctx));
+        let frame = |app: &mut App, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(380., 408.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.mini_view(ctx));
+            app.mini
+                .as_ref()
+                .unwrap()
+                .displayed
+                .iter()
+                .map(|key| (key.host, key.session))
+                .collect::<Vec<_>>()
+        };
+        let click = |app: &mut App| {
+            frame(app, vec![]); // Let the previous frame’s hit regions follow any alert changes.
+            let pos = ctx.read_response(id).unwrap().rect.center();
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        let initial = frame(&mut app, vec![]);
+        click(&mut app);
+        assert_eq!(frame(&mut app, vec![]), [(0, 4), (0, 2), (1, 1), (1, 0)]);
+        assert_eq!(
+            app.mini.as_ref().unwrap().requested.unwrap().y,
+            HEADER + 3. * SECTION + 4. * ROW
+        );
+        app.servers[0].panes[0].event = "waiting:codex-auto".into();
+        assert_eq!(
+            frame(&mut app, vec![]),
+            [(0, 4), (0, 0), (0, 2), (1, 1), (1, 0)]
+        );
+        app.servers[0].panes[0].event = "idle:claude-auto".into();
+        frame(&mut app, vec![]);
+        click(&mut app);
+        assert_eq!(frame(&mut app, vec![]), initial);
+        app.servers[0].panes.clear();
+        app.servers[0].status = "Disconnected".into();
+        assert_eq!(frame(&mut app, vec![]), [(1, 1), (1, 0)]);
+        assert!(ctx.read_response(id).is_some());
+        assert_eq!(
+            app.mini.as_ref().unwrap().requested.unwrap().y,
+            HEADER + 2. * SECTION + 2. * ROW
+        );
+    }
+
+    #[test]
+    fn mini_displays_unmuted_alerts_first_and_keeps_pins_within_groups() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let server = sample_server();
         app.servers.push(server);
         let _ = ctx.run(Default::default(), |ctx| app.resize(ctx));
         let frame = |app: &mut App| {
@@ -947,17 +1402,69 @@ mod tests {
         assert_eq!(frame(&mut app), [4, 1, 0, 2, 3, 5]);
         assert_eq!(
             app.mini.as_ref().unwrap().requested.unwrap().y,
-            HEADER + ROW * 6. + 20.
+            HEADER + ROW * 6. + 2. * SECTION
+        );
+
+        // The second host reuses the same session numbers. Its waiting row
+        // joins the alerts, but its star stays below the first host's rows.
+        let mut remote = Server::new(Host {
+            alias: "remote".into(),
+            ..app.servers[0].host.clone()
+        });
+        let mut panes = app.servers[0].panes[..3].to_vec();
+        panes[2].event = "waiting:codex-auto".into();
+        remote.receive(panes, true);
+        remote.favorites.insert(1);
+        app.servers.push(remote);
+        frame(&mut app);
+        let displayed = |app: &App| {
+            app.mini
+                .as_ref()
+                .unwrap()
+                .displayed
+                .iter()
+                .map(|key| (key.host, key.session))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            displayed(&app),
+            [
+                (0, 4),
+                (1, 2),
+                (0, 1),
+                (0, 0),
+                (0, 2),
+                (0, 3),
+                (0, 5),
+                (1, 1),
+                (1, 0)
+            ]
+        );
+        app.servers[1].panes[2].event = "idle:codex-auto".into();
+        frame(&mut app);
+        assert_eq!(
+            displayed(&app),
+            [
+                (0, 4),
+                (0, 1),
+                (0, 0),
+                (0, 2),
+                (0, 3),
+                (0, 5),
+                (1, 1),
+                (1, 0),
+                (1, 2)
+            ]
         );
     }
 
     #[test]
     fn mini_bounds() {
         use egui::vec2;
-        assert_eq!(bounds(0, vec2(1280., 800.)), vec2(380., 100.));
-        assert_eq!(bounds(6, vec2(1280., 800.)), vec2(380., 320.));
-        assert_eq!(bounds(100, vec2(320., 240.)), vec2(320., 240.));
-        assert_eq!(bounds(100, vec2(1280., 800.)), vec2(380., 408.));
+        assert_eq!(bounds(0, 0, vec2(1280., 800.)), vec2(380., 100.));
+        assert_eq!(bounds(6, 0, vec2(1280., 800.)), vec2(380., 320.));
+        assert_eq!(bounds(100, 0, vec2(320., 240.)), vec2(320., 240.));
+        assert_eq!(bounds(100, 0, vec2(1280., 800.)), vec2(380., 408.));
     }
 
     #[test]
@@ -965,7 +1472,7 @@ mod tests {
         let mut app = App::empty(Preferences::default(), vec![], String::new());
         let ctx = egui::Context::default();
         let full = vec2(1100., 720.);
-        let small = bounds(0, full);
+        let small = bounds(0, 0, full);
         let left = egui::pos2(0., 20.);
         let right = egui::pos2(1530., 20.);
         let input = |pos, size| {
@@ -1074,7 +1581,7 @@ mod tests {
         ] {
             let mut app = App::empty(Preferences::default(), vec![], String::new());
             let ctx = egui::Context::default();
-            let mini = bounds(0, first);
+            let mini = bounds(0, 0, first);
             let _ = ctx.run(input(first, from, original), |ctx| app.resize(ctx));
             check(
                 ctx.run(input(first, from, original), |ctx| app.render(ctx)),

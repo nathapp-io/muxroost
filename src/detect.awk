@@ -67,17 +67,25 @@ END {
         s = lines[(n-i) % 12]
         if (i <= 4) work(s)
         if (i <= 5 && s ~ /^[[:space:]]*(⏺ |● )?(background (task|command|shell|terminal)|subagent) .*(failed|exited with (code|status) [1-9])/) error = 1
+        # A new progress footer supersedes an earlier permission dialog
+        # still visible above it. A newer dialog still takes precedence.
         if (s ~ /esc to interrupt|esc to stop|ctrl[+-]c to interrupt/) busy = 1
         if (i <= 5 && s ~ /^[[:space:]]*(error:|api error:|■ |run failed:|fatal:)/) error = 1
         if (agent == "codex") {
-            if (s ~ /would you like to (run the following command|make the following edits)|enter to confirm.*esc|press enter to confirm|enter to submit.*(esc|tab)|yes, proceed \(y\)/) waiting = 1
+            if (!busy && s ~ /would you like to (run the following command|make the following edits)|enter to confirm.*esc|press enter to confirm|enter to submit.*(esc|tab)|yes, proceed \(y\)/) waiting = 1
             if (i <= 5 && s ~ /^[[:space:]]*›|\? for shortcuts/) idle = 1
         } else if (agent == "claude") {
             claude_work(s, i == 1 ? "" : lines[(n-i+1) % 12])
-            if (s ~ /do you want to (proceed|allow|make this edit)|enter to select.*esc to cancel|enter to confirm.*esc to cancel|esc to cancel.*tab to amend|yes, allow once/) waiting = 1
+            if (!busy && s ~ /do you want to (proceed|allow|make this edit)|enter to select.*esc to cancel|enter to confirm.*esc to cancel|esc to cancel.*tab to amend|yes, allow once/) waiting = 1
             if (i <= 5 && s ~ /^[[:space:]]*❯([[:space:]]|$)|\? for shortcuts|shift\+tab to cycle/) idle = 1
+        } else if (agent == "opencode") {
+            if (s ~ /(^|[[:space:]])esc[[:space:]]+(again to )?interrupt[[:space:]]*$/) busy = 1
+            if (!busy && (s ~ /^[^[:alnum:]]*(permission required|reject permission)[^[:alnum:]]*$/ ||
+                s ~ /^[^[:alpha:]]*type your own answer[^[:alnum:]]*$/ ||
+                s ~ /allow once[[:space:]]+allow always[[:space:]]+reject/)) waiting = 1
+            if (i <= 5 && s ~ /tab[[:space:]]+agents[[:space:]]+ctrl\+p[[:space:]]+commands/) idle = 1
         } else if (agent == "nax") {
-            if (s ~ /esc to deny|esc to cancel|type your answer · enter to send|approval required/) waiting = 1
+            if (!busy && s ~ /esc to deny|esc to cancel|type your answer · enter to send|approval required/) waiting = 1
             if (i <= 4 && s ~ /\/ commands|shift\+tab to cycle/) idle = 1
             if (s ~ /starting chat · ctrl\+c to cancel/) busy = 1
         }

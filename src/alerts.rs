@@ -1,6 +1,6 @@
 use crate::remote::Pane;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::mpsc::Sender,
     time::{Duration, Instant},
 };
@@ -32,7 +32,7 @@ pub enum Notice {
     Error,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alert {
     kind: Notice,
     agent: &'static str,
@@ -40,13 +40,78 @@ pub struct Alert {
     target: (u64, u64, u64),
 }
 
+// Some desktops interpret markup in the notification body.
+fn notification_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| match c {
+            '<' => '‹',
+            '>' => '›',
+            '&' => '＆',
+            _ => c,
+        })
+        .take(64)
+        .collect()
+}
+
 impl Alert {
+    fn desktop_message(&self, host: &str) -> String {
+        format!("{} · {}", self.message(), notification_text(host))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn icon(&self) -> String {
+        let base = match self.agent {
+            "Claude Code" => "muxroost-agent-claude",
+            "Codex" => "muxroost-agent-codex",
+            "OpenCode" => "muxroost-agent-opencode",
+            "nax" => "muxroost-agent-nax",
+            _ => "muxroost",
+        };
+        match self.kind {
+            Notice::Waiting | Notice::Error => format!("{base}-attention"),
+            Notice::Finished => base.to_owned(),
+        }
+    }
+
     pub fn action(&self, slot: usize, epoch: u64) -> String {
         let (pid, started, session) = self.target;
         format!("notice/{slot}/{epoch}/{pid}/{started}/{session}")
     }
 
-    fn message(&self) -> String {
+    fn from_pane(notice: Notice, pane: &Pane) -> Self {
+        let agent = if pane.event.is_empty() {
+            // The only notification on return to a shell is a completed nax run.
+            "nax"
+        } else {
+            match pane.agent() {
+                "Codex" => "Codex",
+                "Claude Code" => "Claude Code",
+                "nax" => "nax",
+                "OpenCode" => "OpenCode",
+                _ => "Agent",
+            }
+        };
+        let session = notification_text(&pane.title);
+        Self {
+            target: (pane.server, pane.started, pane.session),
+            kind: notice,
+            agent,
+            session,
+        }
+    }
+
+    pub(crate) fn key(&self, host: usize) -> crate::sessions::Key {
+        let (pid, started, session) = self.target;
+        crate::sessions::Key {
+            host,
+            pid,
+            started,
+            session,
+        }
+    }
+
+    pub(crate) fn message(&self) -> String {
         let action = match self.kind {
             Notice::Waiting => "needs your input",
             Notice::Error => "reported an error",
@@ -54,6 +119,14 @@ impl Alert {
         };
         format!("{} {action} · {}", self.agent, self.session)
     }
+}
+
+pub(crate) const HISTORY_LIMIT: usize = 100;
+pub(crate) struct Entry {
+    pub at: Instant,
+    pub key: crate::sessions::Key,
+    pub epoch: u64,
+    pub message: String,
 }
 
 struct Sample {
@@ -67,6 +140,7 @@ pub struct Alerts {
     last: Option<(Instant, Notice)>,
     last_finished: Option<Instant>,
     pub policy: Policy,
+    pub(crate) events: VecDeque<Alert>,
 }
 
 impl Alerts {
@@ -88,6 +162,8 @@ impl Alerts {
 
     pub fn update(&mut self, panes: &[Pane], muted: &HashSet<u64>, quiet: bool) -> Option<Alert> {
         let now = Instant::now();
+        self.events.clear();
+        let mut recorded = HashSet::new();
         let mut selected: Option<(Notice, &Pane)> = None;
         let mut current = HashMap::new();
         for pane in panes {
@@ -110,11 +186,10 @@ impl Alerts {
                 continue;
             }
             let next = match pane.state() {
-                "waiting" if self.policy.waiting => Notice::Waiting,
-                "error" if self.policy.errors => Notice::Error,
+                "waiting" => Notice::Waiting,
+                "error" => Notice::Error,
                 // A batch run returns directly to its shell without an idle footer.
-                "" if self.policy.finished
-                    && pane.event.is_empty()
+                "" if pane.event.is_empty()
                     && matches!(
                         previous.event.as_str(),
                         "working:nax-run-auto" | "waiting:nax-run-auto"
@@ -126,10 +201,9 @@ impl Alerts {
                 {
                     Notice::Finished
                 }
-                "done" if self.policy.finished => Notice::Finished,
+                "done" => Notice::Finished,
                 "idle"
-                    if self.policy.finished
-                        && previous.source == pane.source()
+                    if previous.source == pane.source()
                         && (previous.event.starts_with("working:")
                             || previous.event.starts_with("background:")
                             || previous.event.starts_with("waiting:")
@@ -139,6 +213,22 @@ impl Alerts {
                 }
                 _ => continue,
             };
+            // History includes quiet and rate-limited events. A linked pane
+            // appears once, using the first unmuted session that contains it.
+            if recorded.insert(id) {
+                if self.events.len() == HISTORY_LIMIT {
+                    self.events.pop_front();
+                }
+                self.events.push_back(Alert::from_pane(next, pane));
+            }
+            let enabled = match next {
+                Notice::Waiting => self.policy.waiting,
+                Notice::Error => self.policy.errors,
+                Notice::Finished => self.policy.finished,
+            };
+            if !enabled {
+                continue;
+            }
             // A suppressed error must not consume an eligible turn ending.
             if !self.cooling_down(next, now) && selected.is_none_or(|(kind, _)| next > kind) {
                 selected = Some((next, pane));
@@ -155,52 +245,40 @@ impl Alerts {
         } else {
             self.last = Some((now, notice));
         }
-        let agent = if pane.event.is_empty() {
-            // The only notification on return to a shell is a completed nax run.
-            "nax"
-        } else {
-            match pane.agent() {
-                "Codex" => "Codex",
-                "Claude Code" => "Claude Code",
-                "nax" => "nax",
-                "OpenCode" => "OpenCode",
-                _ => "Agent",
-            }
-        };
-        // Desktop notification bodies can interpret markup. Treat the session
-        // name as plain text and never expose shell arguments or output.
-        let session = pane
-            .title
-            .chars()
-            .filter(|c| !c.is_control())
-            .map(|c| match c {
-                '<' => '‹',
-                '>' => '›',
-                '&' => '＆',
-                _ => c,
-            })
-            .take(64)
-            .collect();
-        Some(Alert {
-            target: (pane.server, pane.started, pane.session),
-            kind: notice,
-            agent,
-            session,
-        })
+        Some(Alert::from_pane(notice, pane))
     }
 }
 
 #[cfg(target_os = "linux")]
-pub async fn notify(alert: Alert, action: String, tx: Sender<String>, ctx: eframe::egui::Context) {
-    use tokio::process::Command;
-    let message = alert.message();
-    let mut cmd = Command::new("notify-send");
+fn notification_command(icon: &str, message: &str, actions: bool) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("notify-send");
     cmd.kill_on_drop(true).args([
-        "--action=default=Open terminal",
-        "--action=open=Open terminal",
-        "MuxRoost",
-        &message,
+        "--app-name=MuxRoost",
+        "--hint=string:desktop-entry:muxroost",
+        "--icon",
+        icon,
     ]);
+    if actions {
+        cmd.args([
+            "--action=default=Open terminal",
+            "--action=open=Open terminal",
+        ]);
+    }
+    cmd.args(["MuxRoost", message]);
+    cmd
+}
+
+#[cfg(target_os = "linux")]
+pub async fn notify(
+    alert: Alert,
+    host: String,
+    action: String,
+    tx: Sender<String>,
+    ctx: eframe::egui::Context,
+) {
+    let message = alert.desktop_message(&host);
+    let icon = alert.icon();
+    let mut cmd = notification_command(&icon, &message, true);
     match tokio::time::timeout(Duration::from_secs(120), cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => {
             if matches!(out.stdout.trim_ascii(), b"default" | b"open") {
@@ -210,17 +288,20 @@ pub async fn notify(alert: Alert, action: String, tx: Sender<String>, ctx: efram
         }
         Ok(Ok(_)) => {
             // Older libnotify versions do not understand --action.
-            let _ = Command::new("notify-send")
-                .args(["MuxRoost", &message])
-                .status()
-                .await;
+            let _ = notification_command(&icon, &message, false).status().await;
         }
         _ => {}
     }
 }
 
 #[cfg(target_os = "macos")]
-pub async fn notify(alert: Alert, action: String, tx: Sender<String>, ctx: eframe::egui::Context) {
+pub async fn notify(
+    alert: Alert,
+    host: String,
+    action: String,
+    tx: Sender<String>,
+    ctx: eframe::egui::Context,
+) {
     use std::{
         ffi::{c_char, CStr, CString},
         sync::OnceLock,
@@ -242,7 +323,7 @@ pub async fn notify(alert: Alert, action: String, tx: Sender<String>, ctx: efram
         ) -> i32;
     }
     let _ = BRIDGE.set((tx, ctx));
-    let message = alert.message();
+    let message = alert.desktop_message(&host);
     let (Ok(body), Ok(id)) = (CString::new(message.as_str()), CString::new(action)) else {
         return;
     };
@@ -267,6 +348,63 @@ pub async fn notify(alert: Alert, action: String, tx: Sender<String>, ctx: efram
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_notifications_keep_the_owl_with_and_without_actions() {
+        for (kind, icon) in [
+            (Notice::Waiting, "muxroost-attention"),
+            (Notice::Error, "muxroost-attention"),
+            (Notice::Finished, "muxroost"),
+        ] {
+            for actions in [true, false] {
+                let mut alert = Alert::from_pane(kind, &pane());
+                alert.agent = "Agent";
+                let cmd = notification_command(&alert.icon(), "test session", actions);
+                let args: Vec<_> = cmd
+                    .as_std()
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect();
+                assert!(args.windows(2).any(|pair| pair == ["--icon", icon]));
+                assert!(args.contains(&"--app-name=MuxRoost"));
+                assert!(args.contains(&"--hint=string:desktop-entry:muxroost"));
+                assert_eq!(args.contains(&"--action=default=Open terminal"), actions);
+                assert_eq!(args.contains(&"--action=open=Open terminal"), actions);
+                assert!(args.ends_with(&["MuxRoost", "test session"]));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notification_icons_match_mini_agents_and_attention_state() {
+        for agent in ["codex", "claude", "opencode", "nax"] {
+            let mut p = pane();
+            p.event = format!("waiting:{agent}-auto");
+            for kind in [Notice::Waiting, Notice::Error, Notice::Finished] {
+                let alert = Alert::from_pane(kind, &p);
+                let suffix = if kind == Notice::Finished {
+                    ""
+                } else {
+                    "-attention"
+                };
+                assert_eq!(alert.icon(), format!("muxroost-agent-{agent}{suffix}"));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_message_limits_and_escapes_host_without_changing_history() {
+        let alert = Alert::from_pane(Notice::Waiting, &pane());
+        assert_eq!(
+            alert.desktop_message("Mac <Mini> & Lab\n"),
+            "Codex needs your input · test · Mac ‹Mini› ＆ Lab"
+        );
+        assert_eq!(alert.message(), "Codex needs your input · test");
+        assert_eq!(notification_text(&"界".repeat(80)).chars().count(), 64);
+    }
+
     fn pane() -> Pane {
         Pane {
             server: 9,

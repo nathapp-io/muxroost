@@ -314,7 +314,7 @@ impl App {
             }
             return;
         }
-        if self.confirmation.is_some() {
+        if self.confirmation.is_some() || self.dialog.is_some() {
             return;
         }
         match msg {
@@ -612,6 +612,35 @@ mod tests {
         app.desktop_action(&ctx, "dashboard");
         assert!(app.mini.is_none() && app.workspace.primary.is_none());
     }
+    #[test]
+    fn detected_agent_alerts_reuse_the_same_session_in_both_views() {
+        for agent in ["codex", "claude", "nax", "opencode"] {
+            let mut app = app_with_session();
+            app.prefs.tray = false;
+            app.servers[0].alerts.policy.finished = true;
+            let ctx = egui::Context::default();
+            let mut pane = app.servers[0].panes[0].clone();
+            let key = sessions::Key::of(0, &pane);
+            app.tabs.insert(key, Tab::test_client(ctx.clone()));
+            let mut sample = |app: &mut App, state: &str| {
+                pane.event = format!("{state}:{agent}-auto");
+                app.servers[0].receive(vec![pane.clone()], false)
+            };
+            assert!(sample(&mut app, "working").is_none());
+            let action = sample(&mut app, "waiting").unwrap().action(0, 0);
+            assert!(sample(&mut app, "waiting").is_none());
+            app.desktop_action(&ctx, &action);
+            assert_eq!(app.workspace.primary, Some(key));
+            app.resize(&ctx);
+            app.desktop_action(&ctx, &action);
+            assert_eq!(app.mini.as_ref().and_then(|m| m.terminal), Some(key));
+            assert_eq!(app.tabs.len(), 1);
+            assert!(sample(&mut app, "background").is_none());
+            assert_eq!(sample(&mut app, "idle").unwrap().action(0, 0), action);
+            assert!(sample(&mut app, "idle").is_none());
+        }
+    }
+
     #[test]
     fn notification_reuses_tab_without_tray_and_ignores_stale_clicks() {
         let mut app = app_with_session();

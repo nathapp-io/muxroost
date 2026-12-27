@@ -8,7 +8,9 @@ case "$(uname -s)" in
     mkdir -p "$bindir" "$shared/applications" "$shared/icons/hicolor/scalable/apps"
     install -m755 muxroost "$bindir/muxroost.new"
     mv -f "$bindir/muxroost.new" "$bindir/muxroost"
-    install -m644 muxroost.svg "$shared/icons/hicolor/scalable/apps/muxroost.svg"
+    for icon in muxroost.svg muxroost-busy.svg muxroost-attention.svg muxroost-agent-*.svg; do
+        install -m644 "$icon" "$shared/icons/hicolor/scalable/apps/$icon"
+    done
     cat > "$shared/applications/muxroost.desktop" <<EOF
 [Desktop Entry]
 Name=MuxRoost

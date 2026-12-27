@@ -8,7 +8,7 @@ In MuxRoost 0.4, **Settings → Agent status and setup** also offers copy button
 - **Claude Code** — Merge [claude.json](v1/claude.json) into the hooks section in the user settings. See the [hooks reference](https://code.claude.com/docs/en/hooks). Omit unsupported event names.
 - **OpenCode** — Copy [muxroost.mjs](v1/muxroost.mjs) to the user plugin directory as `muxroost.js` on releases supporting the event plugin interface. See [plugin discovery](https://opencode.ai/docs/plugins/).
 
-Session start reports idle for Codex and Claude Code. Permission requests report waiting, later tool use reports working, and session end clears the pane marker. Claude Code also reports supported elicitation prompts and turn failures. OpenCode events are written in order.
+Session start reports idle for Codex and Claude Code. Permission requests report waiting, later tool use reports working, and session end clears the pane marker. Claude Code also reports supported elicitation prompts and turn failures. OpenCode tracks outstanding permissions and questions across sessions within one plugin instance. A child session starting or finishing leaves the parent’s pending request visible. The plugin writes state changes in order and skips repeats. It sends only the agent name and state to the helper.
 
 Restart the agent, review any trust prompts, and run a small turn. Open a preview only if you want to read output. The adapter sends a state and timestamp through a pane option. It does not inspect prompts or terminal output. Stop indicates idle and carries no assertion of success. Very short events may fall between polls. Simultaneous agents in one pane share the last state.
 

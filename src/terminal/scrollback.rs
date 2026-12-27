@@ -68,6 +68,26 @@ impl Scrollback {
         self.remainder = 0.;
     }
 
+    pub(super) fn snapshot(&self) -> Option<Vec<String>> {
+        (!self.history.is_empty()).then(|| self.history.clone())
+    }
+
+    pub(super) fn fetch(&self, ctx: &egui::Context) -> Option<oneshot::Receiver<Vec<String>>> {
+        let source = self.source.as_ref()?;
+        let (mut tx, rx) = oneshot::channel();
+        let (host, pane, ctx) = (source.host.clone(), source.pane.clone(), ctx.clone());
+        source.runtime.spawn(async move {
+            tokio::select! {
+                _ = tx.closed() => (),
+                history = host.history(&pane) => {
+                    let _ = tx.send(history.unwrap_or_default());
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Some(rx)
+    }
+
     fn move_by(&mut self, steps: isize, ctx: &egui::Context) {
         // Avoid repeating a failed SSH request on every trackpad event.
         if self
@@ -81,20 +101,7 @@ impl Scrollback {
         if self.offset == 0 {
             self.live();
         } else if self.pending.is_none() && self.history.is_empty() {
-            if let Some(source) = &self.source {
-                let (mut tx, rx) = oneshot::channel();
-                let (host, pane, ctx) = (source.host.clone(), source.pane.clone(), ctx.clone());
-                source.runtime.spawn(async move {
-                    tokio::select! {
-                        _ = tx.closed() => (),
-                        history = host.history(&pane) => {
-                            let _ = tx.send(history.unwrap_or_default());
-                            ctx.request_repaint();
-                        }
-                    }
-                });
-                self.pending = Some(rx);
-            }
+            self.pending = self.fetch(ctx);
         }
         ctx.request_repaint();
     }
@@ -163,16 +170,32 @@ impl Scrollback {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, rows: usize) -> bool {
         self.poll(rows);
         if self.reading() {
-            ui.colored_label(crate::theme::GOLD, self.range_label(rows));
-            if ui.button("Live (Esc)").clicked() {
+            let range = self.range_label(rows);
+            if ui
+                .button("Live")
+                .on_hover_text("Return to live output · Esc")
+                .clicked()
+            {
                 self.live();
                 ui.ctx().request_repaint();
+            }
+            if ui.available_width() > 20. {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&range).color(crate::theme::GOLD))
+                        .truncate(),
+                )
+                .on_hover_text(range);
             }
             return true;
         }
         if let Some((message, until)) = self.message {
-            if std::time::Instant::now() < until {
-                ui.colored_label(crate::theme::GOLD, message);
+            if let Some(remaining) = until.checked_duration_since(std::time::Instant::now()) {
+                ui.ctx().request_repaint_after(remaining);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(message).color(crate::theme::GOLD))
+                        .truncate(),
+                )
+                .on_hover_text(message);
                 return true;
             }
         }
@@ -190,7 +213,12 @@ impl Tab {
     ) {
         let ctx = ui.ctx();
         let rows = self.size.rows as usize;
+        let loading = self.scroll.pending.is_some();
         self.scroll.poll(rows);
+        if loading && self.scroll.pending.is_none() {
+            // The header was drawn before this frame consumed the reply.
+            ctx.request_repaint();
+        }
         // Wheel scrollback never takes ownership of terminal navigation keys.
         if focused
             && self.scroll.reading()
@@ -374,6 +402,39 @@ mod tests {
         s.poll(24);
         assert!(!s.reading());
         assert!(s.message.unwrap().0.contains("No older tmux lines"));
+    }
+
+    #[test]
+    fn escape_and_paste_cancel_pending_history_before_it_can_replace_live_output() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::test_client(ctx.clone());
+        let (input, output) = mpsc::sync_channel(4);
+        let _writer = std::mem::replace(&mut tab.input, input);
+        for event in [
+            Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            Event::Paste("live".into()),
+        ] {
+            let (tx, rx) = oneshot::channel();
+            tab.scroll.pending = Some(rx);
+            tab.scroll.offset = 3;
+            let raw = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, true, 14., 1.));
+            });
+            assert!(tx.is_closed());
+            assert!(!tab.scroll.reading());
+        }
+        assert_eq!(output.try_recv().unwrap(), b"live");
+        assert!(output.try_recv().is_err());
     }
 
     #[test]

@@ -10,7 +10,25 @@ tar -xzf "dist/$name.tar.gz" -C "$work"
 pkg="$work/$name"
 cmp target/release/muxroost "$pkg/muxroost"
 test -x "$pkg/install.sh"
-test -f "$pkg/integrations/v1/muxroost.mjs"
+cmp example.toml "$pkg/example.toml"
+test ! -e "$pkg/muxroost.toml"
+for file in README.md v1/claude.json v1/codex.json v1/muxroost.mjs v1/status.py; do
+    cmp "integrations/$file" "$pkg/integrations/$file"
+done
+test "$(find "$pkg/integrations" -type f | wc -l)" -eq 5
+python3 - "$pkg" <<'PYDOC'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+for doc in root.rglob("*.md"):
+    for target in re.findall(r"\]\(([^)]+)\)", doc.read_text(encoding="utf-8")):
+        if target.startswith(("https://", "http://", "#")):
+            continue
+        if not (doc.parent / target.split("#")[0]).exists():
+            sys.exit(f"Missing packaged link in {doc.name}: {target}")
+PYDOC
 export HOME="$work/test home" XDG_DATA_HOME="$work/test data"
 mkdir -p "$HOME"
 for pass in clean reinstall; do
@@ -21,7 +39,15 @@ for pass in clean reinstall; do
             binary="$HOME/.local/bin/muxroost"
             launcher="$XDG_DATA_HOME/applications/muxroost.desktop"
             grep -Fx "Exec=\"$binary\"" "$launcher"
-            cmp "$pkg/muxroost.svg" "$XDG_DATA_HOME/icons/hicolor/scalable/apps/muxroost.svg"
+            for icon in muxroost.svg muxroost-busy.svg muxroost-attention.svg; do
+                cmp "assets/$icon" "$XDG_DATA_HOME/icons/hicolor/scalable/apps/$icon"
+            done
+            for agent in codex claude opencode nax; do
+                for suffix in "" -attention; do
+                    icon="muxroost-agent-$agent$suffix.svg"
+                    cmp "assets/$icon" "$XDG_DATA_HOME/icons/hicolor/scalable/apps/$icon"
+                done
+            done
             ;;
         Darwin)
             app="$HOME/Applications/MuxRoost.app"
@@ -29,6 +55,9 @@ for pass in clean reinstall; do
             codesign --verify --strict "$app"
             codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
             plutil -lint "$app/Contents/Info.plist"
+            test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = MuxRoost.icns
+            test -s "$app/Contents/Resources/MuxRoost.icns"
+            cmp assets/shell-owl.png "$app/Contents/Resources/ShellOwlTemplate.png"
             cmp "$pkg/MuxRoost.app/Contents/MacOS/muxroost" "$binary"
             ;;
         *) exit 1 ;;

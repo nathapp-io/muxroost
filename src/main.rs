@@ -2,6 +2,8 @@ mod alerts;
 mod connect;
 mod dashboard;
 mod desktop;
+mod find;
+mod fonts;
 mod lifecycle;
 mod mini;
 mod preferences;
@@ -87,6 +89,19 @@ impl Server {
     fn online(&self) -> bool {
         matches!(self.status.as_str(), "Online" | "No server")
     }
+    fn can_rename(&self, pane: &Pane, name: &str) -> bool {
+        self.online()
+            && !self.paused
+            && !self.busy
+            && self.creation.is_none()
+            && remote::session_name(name)
+            && !self.panes.iter().any(|p| p.title == name)
+            && self.panes.iter().any(|p| {
+                sessions::Key::of(self.slot, p) == sessions::Key::of(self.slot, pane)
+                    && p.title == pane.title
+            })
+    }
+
     fn retry_status(&self, now: Instant) -> Option<String> {
         if self.online() || self.status == "Disconnected" || self.busy {
             return None;
@@ -174,6 +189,7 @@ enum Task {
     Create(Option<Pane>),
     NewSession(String),
     Kill(Pane),
+    Rename(Pane, String),
 }
 struct Reply {
     created: Option<sessions::Key>,
@@ -245,6 +261,7 @@ struct App {
     serial: u64,
     servers: Vec<Server>,
     prefs: Preferences,
+    launch_terminal: Option<String>,
     filter: String,
     aliases: Vec<String>,
     form: Form,
@@ -262,6 +279,8 @@ struct App {
     workspace: workspace::Workspace,
     terminal_layout: Option<dashboard::TerminalLayout>,
     visible_tab: Option<sessions::Key>,
+    notifications: VecDeque<alerts::Entry>,
+    dialog: Option<dashboard::Dialog>,
     confirmation: Option<lifecycle::Confirmation>,
     chooser_open: bool,
     expanded: bool,
@@ -271,28 +290,21 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut prefs = Preferences::load(cc);
-        let mut text = String::new();
+        let prefs = Preferences::load(cc);
         let config = std::env::args_os()
             .nth(1)
-            .map(|path| {
-                std::fs::read_to_string(path)
-                    .ok()
-                    .and_then(|s| toml::from_str::<Config>(&s).ok())
-                    .unwrap_or_else(|| {
-                        text = "Could not read the requested TOML configuration.".into();
-                        Config::default()
-                    })
-            })
-            .unwrap_or_default();
-        if let Some(term) = config.terminal {
-            prefs.terminal = term;
-        }
+            .map(|path| Config::read(std::path::Path::new(&path)))
+            .transpose();
+        let (config, text) = match config {
+            Ok(config) => (config.unwrap_or_default(), String::new()),
+            Err(why) => (Config::default(), format!("Launch file ignored. {why}")),
+        };
         if prefs.pinned {
             cc.egui_ctx
                 .send_viewport_cmd(Win::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         }
         let mut app = Self::empty(prefs, connect::aliases(), text);
+        app.launch_terminal = config.terminal;
         app.startup(config.hosts);
         app.bridge = Some(desktop::Bridge::new(&app.runtime, cc.egui_ctx.clone()));
         app
@@ -317,6 +329,7 @@ impl App {
             serial: 0,
             servers: vec![],
             prefs,
+            launch_terminal: None,
             filter: String::new(),
             aliases,
             form: Default::default(),
@@ -334,6 +347,8 @@ impl App {
             workspace: workspace::Workspace::default(),
             terminal_layout: None,
             visible_tab: None,
+            notifications: VecDeque::new(),
+            dialog: None,
             confirmation: None,
             chooser_open: false,
             expanded: false,
@@ -399,18 +414,27 @@ impl App {
     }
 
     fn forget(&mut self, host: &Host) {
-        self.prefs.forget(host);
         if let Some(id) = self
             .servers
             .iter()
             .position(|s| s.host.same_destination(host))
         {
             let w = &mut self.workspace;
+            // A saved lock can still be awaiting the first good inventory.
+            // Forget persistence without dropping protection in this workspace.
+            w.protected.extend(
+                self.prefs
+                    .locks
+                    .iter()
+                    .filter(|saved| &saved.host == host)
+                    .map(|saved| saved.key(id)),
+            );
             w.forgotten_tabs
                 .extend(w.order.iter().copied().filter(|k| k.host == id));
             w.forgotten_locks
                 .extend(w.protected.iter().copied().filter(|k| k.host == id));
         }
+        self.prefs.forget(host);
     }
 
     fn reference(&self, key: sessions::Key) -> SavedKey {
@@ -466,10 +490,10 @@ impl App {
         prefs
     }
 
-    fn add(&mut self, mut host: Host, save: bool) {
+    fn add(&mut self, mut host: Host, save: bool) -> bool {
         if let Err(error) = host.validate() {
             self.text = error;
-            return;
+            return false;
         }
         let id = if let Some(id) = self
             .servers
@@ -479,11 +503,11 @@ impl App {
             let server = &self.servers[id];
             if server.busy {
                 self.text = "A request is still running for this host.".into();
-                return;
+                return false;
             }
             if server.host != host && self.tabs.keys().any(|key| key.host == id) {
                 self.text = "Detach this host’s terminals before changing its tmux path.".into();
-                return;
+                return false;
             }
             // A different executable may reach the same server. Keep locks
             // until authoritative inventory identifies the surviving keys.
@@ -538,6 +562,7 @@ impl App {
         self.watch = None;
         self.adding = false;
         self.form = Default::default();
+        true
     }
 
     fn protected(&self, key: sessions::Key) -> bool {
@@ -552,6 +577,9 @@ impl App {
         let saved = self.reference(key);
         self.prefs.tabs.retain(|r| r != &saved);
         self.workspace.detach(key);
+        if let Some(mini) = &mut self.mini {
+            mini.detach(key);
+        }
         self.tabs.remove(&key);
     }
 
@@ -572,6 +600,7 @@ impl App {
         }
         if self.create == Some(id) {
             self.create = None;
+            self.name.clear();
         }
     }
 
@@ -593,7 +622,13 @@ impl App {
                 return;
             }
         }
-        if s.creation.is_some() && (creating || matches!(&task, Task::Kill(_))) {
+        if let Task::Rename(pane, name) = &task {
+            if !s.can_rename(pane, name) {
+                self.text = "Rename cancelled. Refresh the host and check the session name.".into();
+                return;
+            }
+        }
+        if s.creation.is_some() && !matches!(&task, Task::Poll | Task::Refresh) {
             return;
         }
         if creating && self.prefs.protect_new {
@@ -628,12 +663,13 @@ impl App {
                     } else {
                         None
                     };
-                    let operation = if matches!(&task, Task::Kill(_)) {
-                        "Kill"
-                    } else {
-                        "Creation"
+                    let operation = match &task {
+                        Task::Kill(_) => "Kill",
+                        Task::Rename(_, _) => "Rename",
+                        _ => "Creation",
                     };
                     let outcome = match task {
+                        Task::Rename(p, name) => h.rename_session(&p, &name).await.map(|_| None),
                         Task::Kill(p) => h.kill_session(&p).await.map(|_| None),
                         Task::Poll | Task::Refresh => Ok(None),
                         Task::Create(Some(p)) => h.window(&p).await.map(|_| None),
@@ -799,8 +835,16 @@ impl App {
                 pending.returned = r.created.or(pending.returned);
             }
             let mut message = r.message;
+            let previous_identity = s.server_identity;
             match r.rows {
                 Ok(rows) => {
+                    for pane in &rows {
+                        if let Some(tab) = self.tabs.get_mut(&sessions::Key::of(r.id, pane)) {
+                            if tab.name != pane.title {
+                                tab.name.clone_from(&pane.title);
+                            }
+                        }
+                    }
                     let live: HashSet<_> =
                         rows.iter().map(|p| sessions::Key::of(r.id, p)).collect();
                     self.workspace
@@ -845,11 +889,22 @@ impl App {
                         }
                     }
                     s.alerts.policy = self.prefs.notifications;
-                    if let Some(alert) = s.receive(rows, self.prefs.quiet) {
+                    let notification = s.receive(rows, self.prefs.quiet);
+                    for event in s.alerts.events.drain(..) {
+                        self.notifications.push_front(alerts::Entry {
+                            at: Instant::now(),
+                            key: event.key(s.slot),
+                            epoch: s.epoch,
+                            message: event.message(),
+                        });
+                        self.notifications.truncate(alerts::HISTORY_LIMIT);
+                    }
+                    if let Some(alert) = notification {
                         if let Some(bridge) = &self.bridge {
                             let action = alert.action(s.slot, s.epoch);
                             self.runtime.spawn(alerts::notify(
                                 alert,
+                                self.prefs.notification_host(&s.host, s.slot),
                                 action,
                                 bridge.actions.clone(),
                                 ctx.clone(),
@@ -867,6 +922,8 @@ impl App {
                             | "SSH configuration error"
                             | "SSH host key unverified"
                             | "Remote tmux not found"
+                            | "Local tmux not found"
+                            | "Cannot start local shell"
                             | "Unexpected inventory"
                             | "Cannot start ssh"
                     );
@@ -889,6 +946,18 @@ impl App {
                         s.favorites.clear();
                     }
                 }
+            }
+            // A draft opened for one tmux server must never be submitted
+            // against its replacement, including a newly empty socket.
+            if self.create == Some(r.id) && previous_identity != s.server_identity {
+                self.create = None;
+                self.name.clear();
+                message.get_or_insert_with(|| {
+                    format!(
+                    "{} · The tmux server changed. Review the session list and reopen + Session.",
+                    s.host.label()
+                )
+                });
             }
             if self
                 .watch
@@ -934,9 +1003,9 @@ impl App {
 
     fn next_repaint(&self, now: Instant, minimized: bool) -> Duration {
         // Keep checking for sleep/resume and asynchronous launcher errors even
-        // when all hosts are offline. Mini timers and terminal feedback tick faster.
-        let mut delay = if !minimized && (self.mini.is_some() || self.workspace.primary.is_some()) {
-            Duration::from_millis(500)
+        // when all hosts are offline. Only the Mini list has elapsed-time labels.
+        let mut delay = if !minimized && self.mini.as_ref().is_some_and(|m| m.terminal.is_none()) {
+            Duration::from_secs(1)
         } else {
             Duration::from_secs(5)
         };
@@ -1042,6 +1111,7 @@ fn main() -> eframe::Result<()> {
                     as eframe::WindowBuilderHook
             }),
             viewport: egui::ViewportBuilder::default()
+                .with_icon(theme::window_icon())
                 .with_transparent(true)
                 .with_inner_size([980., 700.])
                 .with_active(false),
@@ -1049,6 +1119,7 @@ fn main() -> eframe::Result<()> {
         },
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            fonts::install(&cc.egui_ctx);
             let mut app = App::new(cc);
             // Closing in Mini preserves the previous dashboard geometry separately.
             app.prefs.expanded_on_launch = app.prefs.expanded_on_launch.or(pending.take());
@@ -1060,6 +1131,22 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_host_uses_only_friendly_names() {
+        let mut prefs = Preferences::default();
+        let mut host = ssh_fixture("user@private.example").host;
+        host.port = std::num::NonZeroU16::new(2222);
+        host.socket = Some("private-socket".into());
+        assert_eq!(prefs.notification_host(&host, 1), "Host 2");
+        prefs.saved.push(host.clone());
+        prefs.set_display_name(&host, "Mac Mini");
+        assert_eq!(prefs.notification_host(&host, 1), "Mac Mini");
+        assert_eq!(
+            prefs.notification_host(&ssh_fixture(":local").host, 0),
+            "This computer"
+        );
+    }
 
     fn ssh_fixture(alias: &str) -> Server {
         Server::new(Host {

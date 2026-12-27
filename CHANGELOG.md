@@ -2,6 +2,25 @@
 
 ## 0.4.0-preview.2 (unreleased)
 
+- Group Mini sessions by host with collapsible headings, connection status and alert counts. Keep unmuted waiting and error sessions above collapsed hosts and number only visible sessions.
+- Use icons for Expand and Pin in Mini. Include friendly host labels in desktop alerts and add agent badges to the Shell Owl on Linux.
+
+- Keep launch-file terminal overrides separate from saved settings. Report invalid configuration by line or host number without echoing file contents. Unknown settings or invalid hosts cause the whole launch file to be ignored.
+- Preserve saved profiles and tab references when Save and connect is blocked. Distinguish local tmux errors from SSH failures.
+- Close stale session creation forms when the tmux server changes. Block new windows while protected creation is unresolved and keep active locks when forgetting a connecting profile.
+- Ignore stale terminal requests and return Mini to its list when its terminal detaches.
+- Search terminal history in Mini, expanded and split views. Highlight matches and navigate with Enter or Shift+Enter.
+- Rename tmux sessions from the session menu without reopening tabs.
+- Review the last 100 unmuted agent events in memory, including events during quiet mode, and reopen the original session.
+- Reduce redraws for idle and hidden terminals, slow the Mini badge pulse and draw adjacent cells with matching background colors together. Host polling intervals are unchanged.
+- Keep wrapped selections intact when copying live output. Recognize parentheses in Markdown links and exclude adjacent log labels. Forward Linux Ctrl+X, Ctrl+Space and modified paging keys to terminal applications.
+- Prevent verbose SSH diagnostics from blocking inventory. Report oversized results immediately and retain the final error when diagnostics are long.
+- Detect OpenCode automatically and keep its pending questions and permissions visible across child sessions with the optional plugin.
+- Ignore older prompts above fresh progress and defer turn endings when a matching idle hook still has visible background work.
+- Give Mini, expanded and split terminals more rows by combining clipboard actions with the session header and placing window controls beside terminal tabs.
+- Use the Shell Owl icon in the dashboard, Mini, desktop launchers and tray.
+- Prevent a crash when a terminal resize cuts through a wide character. Isolate parser failures to the affected tab.
+- Add a Paste button and Shift+Insert, explain blocked pastes and return to live output after sending a reviewed paste.
 - Click terminal links to review them, including Codex file references with line numbers. Ctrl+click on Linux or Cmd+click on macOS opens visible web addresses directly.
 - Release terminal workers and PTYs when hidden clients exit. Bound terminal editing operations, recycle hyperlink rows and use tmux for scrollback.
 - Disable X11 forwarding on background SSH checks and verify tmux identity on the connection that attaches or reads the pane directory.

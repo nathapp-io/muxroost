@@ -29,11 +29,9 @@ fn encode_key(key: Key, modifiers: egui::Modifiers, application_cursor: bool) ->
         Key::End => Some('F'),
         _ => None,
     };
+    let code =
+        1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.ctrl);
     if let Some(direction) = cursor {
-        let code = 1
-            + u8::from(modifiers.shift)
-            + 2 * u8::from(modifiers.alt)
-            + 4 * u8::from(modifiers.ctrl);
         return Some(
             if code == 1 && application_cursor {
                 format!("\x1bO{direction}")
@@ -44,6 +42,26 @@ fn encode_key(key: Key, modifiers: egui::Modifiers, application_cursor: bool) ->
             }
             .into_bytes(),
         );
+    }
+    let edit = match key {
+        Key::Insert => Some(2),
+        Key::Delete => Some(3),
+        Key::PageUp => Some(5),
+        Key::PageDown => Some(6),
+        _ => None,
+    };
+    if let Some(n) = edit {
+        return Some(
+            if code == 1 {
+                format!("\x1b[{n}~")
+            } else {
+                format!("\x1b[{n};{code}~")
+            }
+            .into_bytes(),
+        );
+    }
+    if key == Key::Space && modifiers.ctrl && !modifiers.alt {
+        return Some(vec![0]);
     }
     Some(if modifiers.ctrl && (Key::A..=Key::Z).contains(&key) {
         vec![key as u8 - Key::A as u8 + 1]
@@ -66,11 +84,6 @@ fn encode_key(key: Key, modifiers: egui::Modifiers, application_cursor: bool) ->
             Key::Tab => "\t",
             Key::Backspace => "\x7f",
             Key::Escape => "\x1b",
-            Key::Delete => "\x1b[3~",
-            Key::PageUp if modifiers.shift => "\x1b[5;2~",
-            Key::PageDown if modifiers.shift => "\x1b[6;2~",
-            Key::PageUp => "\x1b[5~",
-            Key::PageDown => "\x1b[6~",
             _ => return None,
         };
         seq.as_bytes().to_vec()
@@ -237,31 +250,35 @@ impl Selection {
         Some(left..right)
     }
 
-    fn text(self, lines: &[String]) -> String {
-        lines
-            .iter()
-            .enumerate()
-            .filter_map(|(row, line)| {
-                let range = self.range(row, line.width())?;
-                let mut col = 0;
-                let mut keep = false;
-                Some(
-                    line.chars()
-                        .filter(|c| {
-                            let width = c.width().unwrap_or(0);
-                            if width > 0 {
-                                keep = !range.is_empty()
-                                    && col < range.end
-                                    && col + width > range.start;
-                            }
-                            col += width;
-                            keep
-                        })
-                        .collect::<String>(),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+    fn text(self, lines: &[String], wrapped: &[bool]) -> String {
+        let mut text = String::new();
+        if self.anchor == self.end {
+            return text;
+        }
+        let first = self.anchor.0.min(self.end.0);
+        let last = self.anchor.0.max(self.end.0);
+        for (row, line) in lines.iter().enumerate().take(last + 1).skip(first) {
+            let Some(range) = self.range(row, line.width()) else {
+                continue;
+            };
+            // Only live vt100 rows carry wrap flags. History is plain text.
+            if row > first && !wrapped.get(row - 1).copied().unwrap_or(false) {
+                text.push('\n');
+            }
+            let mut col = 0;
+            let mut keep = false;
+            for c in line.chars() {
+                let width = c.width().unwrap_or(0);
+                if width > 0 {
+                    keep = !range.is_empty() && col < range.end && col + width > range.start;
+                }
+                col += width;
+                if keep {
+                    text.push(c);
+                }
+            }
+        }
+        text
     }
 }
 
@@ -277,6 +294,14 @@ fn update_screen(screen: &Mutex<osc::Parser>, update: impl FnOnce(&mut osc::Pars
     true
 }
 
+#[derive(Default)]
+pub(crate) struct ClipboardActions {
+    pub(crate) find: bool,
+    copy_selection: bool,
+    copy_screen: bool,
+    request_paste: bool,
+}
+
 pub struct Tab {
     pub name: String,
     control: pty::Handle,
@@ -289,6 +314,7 @@ pub struct Tab {
     stopped: Arc<AtomicBool>,
     repaint_armed: Arc<AtomicBool>,
     paste: Option<String>,
+    paste_error: Option<&'static str>,
     scroll: scrollback::Scrollback,
     selection: Selection,
     selected_text: String,
@@ -316,6 +342,12 @@ impl Tab {
         Some(tab)
     }
 
+    #[cfg(test)]
+    pub(crate) fn intercept_input(&mut self) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::sync_channel(8);
+        self.input = tx;
+        rx
+    }
     #[cfg(test)]
     pub(crate) fn test_client(ctx: egui::Context) -> Self {
         Self::spawn("fixture".into(), CommandBuilder::new("/bin/cat"), ctx).unwrap()
@@ -347,6 +379,7 @@ impl Tab {
         Some(Self {
             name,
             paste: None,
+            paste_error: None,
             link: Default::default(),
             control,
             #[cfg(test)]
@@ -362,6 +395,10 @@ impl Tab {
             copied_until: None,
         })
     }
+    #[cfg(test)]
+    pub(crate) fn grid_size(&self) -> (u16, u16) {
+        (self.size.cols, self.size.rows)
+    }
 
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
@@ -371,6 +408,7 @@ impl Tab {
         self.stopped.store(true, Ordering::Release);
         pty::wake(&self.control);
         self.paste = None;
+        self.paste_error = None;
         self.scroll = Default::default();
     }
 
@@ -399,43 +437,122 @@ impl Tab {
         }
     }
 
-    pub fn show(
+    pub(crate) fn find(&self, ctx: &egui::Context) -> crate::find::Find {
+        if let Some(lines) = self.scroll.snapshot() {
+            return crate::find::Find::new(lines, None, false);
+        }
+        let lines = self
+            .screen
+            .lock()
+            .unwrap()
+            .screen()
+            .rows(0, self.size.cols)
+            .collect();
+        let pending = if self.stopped() {
+            None
+        } else {
+            self.scroll.fetch(ctx)
+        };
+        crate::find::Find::new(lines, pending, true)
+    }
+
+    // The pane menu and focus routing must finish before clipboard input
+    // is delivered. Collect clicks here and apply them in show_body.
+    pub(crate) fn controls(&mut self, ui: &mut egui::Ui, title: &str) -> ClipboardActions {
+        use crate::theme::{tool_button, ToolIcon};
+        let mut actions = ClipboardActions::default();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (copy, paste, link) = if cfg!(target_os = "macos") {
+                (
+                    "Copy selection · Cmd+C",
+                    "Paste · Cmd+V",
+                    "Cmd+click to open links",
+                )
+            } else {
+                (
+                    "Copy selection · Ctrl+Shift+C",
+                    "Paste · Ctrl+Shift+V",
+                    "Ctrl+click to open links",
+                )
+            };
+            actions.find = tool_button(
+                ui,
+                ToolIcon::Find,
+                if cfg!(target_os = "macos") {
+                    "Find in terminal · Cmd+Shift+F"
+                } else {
+                    "Find in terminal · Ctrl+Shift+F"
+                },
+                self.paste.is_none(),
+            )
+            .clicked();
+            actions.request_paste = tool_button(
+                ui,
+                ToolIcon::Paste,
+                paste,
+                !self.stopped() && self.paste.is_none(),
+            )
+            .clicked();
+            actions.copy_screen = tool_button(ui, ToolIcon::Screen, "Copy screen", true).clicked();
+            actions.copy_selection = tool_button(
+                ui,
+                ToolIcon::Selection,
+                copy,
+                !self.selected_text.is_empty(),
+            )
+            .clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if self.scroll.toolbar(ui, self.size.rows as usize) {
+                    return;
+                }
+                let text = if let Some(remaining) = self
+                    .copied_until
+                    .and_then(|t| t.checked_duration_since(std::time::Instant::now()))
+                {
+                    ui.ctx().request_repaint_after(remaining);
+                    egui::RichText::new("Copied").color(crate::theme::MINT)
+                } else {
+                    egui::RichText::new(title)
+                };
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(format!("{title}\n{link}"));
+            });
+        });
+        actions
+    }
+
+    #[cfg(test)]
+    fn show(&mut self, ui: &mut egui::Ui, active: bool, font_size: f32, background_opacity: f32) {
+        let actions = ui.horizontal(|ui| self.controls(ui, "fixture")).inner;
+        self.show_body(ui, active, font_size, background_opacity, actions);
+    }
+
+    pub(crate) fn show_body(
         &mut self,
         ui: &mut egui::Ui,
         active: bool,
         font_size: f32,
         background_opacity: f32,
+        actions: ClipboardActions,
     ) {
         if !self.live() {
             ui.label("Disconnected. Close this tab and attach again.");
         }
         let focused = active && ui.input(|i| i.focused);
-        let mut copy_selection = false;
-        let mut copy_screen = false;
-        ui.horizontal_wrapped(|ui| {
-            copy_selection = ui
-                .add_enabled(
-                    !self.selected_text.is_empty(),
-                    egui::Button::new("Copy selection"),
-                )
-                .clicked();
-            copy_screen = ui.button("Copy screen").clicked();
-            let showing_history = self.scroll.toolbar(ui, self.size.rows as usize);
-            if self
-                .copied_until
-                .is_some_and(|t| t > std::time::Instant::now())
-            {
-                ui.label("Copied");
-            } else if !showing_history {
-                let hint = if cfg!(target_os = "macos") {
-                    "Drag to select · Cmd+C"
-                } else {
-                    "Drag to select · Ctrl+Shift+C"
-                };
-                ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate())
-                    .on_hover_text(hint);
-            }
-        });
+        let ClipboardActions {
+            copy_selection,
+            copy_screen,
+            mut request_paste,
+            find: _,
+        } = actions;
+        if let Some(error) = self.paste_error {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(crate::theme::GOLD, error);
+                if ui.button("Dismiss").clicked() {
+                    self.paste_error = None;
+                }
+            });
+        }
         self.link.toolbar(ui, &self.scroll);
         let mut reviewing = self.paste.is_some();
         if let Some(text) = &self.paste {
@@ -459,6 +576,7 @@ impl Tab {
                 });
             });
             if send && focused {
+                self.scroll.live();
                 self.send(self.paste_bytes(text));
                 self.paste = None;
             } else if cancel || self.stopped() {
@@ -505,7 +623,7 @@ impl Tab {
             None
         };
         let mut link_context = links::Context::default();
-
+        let mut wrapped = Vec::new();
         let (lines, (r, c), hide_cursor, styles) = if let Some(history) =
             self.scroll.visible(rows as usize)
         {
@@ -522,7 +640,13 @@ impl Tab {
                 link_context = links::Context::at(&parser, (d.y / ch) as u16, (d.x / cw) as u16);
             }
             let screen = parser.screen();
-            let mut styles = vec![];
+            if self.selection.anchor.0 != self.selection.end.0
+                || response.dragged()
+                || response.drag_stopped()
+            {
+                wrapped = (0..rows).map(|row| screen.row_wrapped(row)).collect();
+            }
+            let mut styles = Vec::with_capacity(usize::from(rows) * usize::from(cols));
             for row in 0..rows {
                 for col in 0..cols {
                     if let Some(cell) = screen.cell(row, col) {
@@ -567,7 +691,7 @@ impl Tab {
                 self.selection.end = point(pos);
             }
         }
-        let selected = self.selection.text(&lines);
+        let selected = self.selection.text(&lines, &wrapped);
         // Never copy unrelated output if the shell scrolled after a drag.
         if !response.dragged() && !response.drag_stopped() && selected != self.selected_text {
             self.selection = Selection::default();
@@ -578,18 +702,23 @@ impl Tab {
         let painter = ui.painter_at(area);
         for (i, line) in lines.iter().enumerate() {
             let origin = area.min + egui::vec2(0., i as f32 * ch);
-            for col in 0..cols as usize {
-                if let Some((_, bg)) = styles.get(i * cols as usize + col) {
-                    if *bg != egui::Color32::TRANSPARENT {
+            // Coalesce adjacent cells of the same background into a single quad.
+            let width = usize::from(cols);
+            if let Some(row) = styles.get(i * width..(i + 1) * width) {
+                let mut start = 0;
+                for run in row.chunk_by(|a, b| a.1 == b.1) {
+                    let bg = run[0].1;
+                    if bg != egui::Color32::TRANSPARENT {
                         painter.rect_filled(
                             egui::Rect::from_min_size(
-                                origin + egui::vec2(col as f32 * cw, 0.),
-                                egui::vec2(cw, ch),
+                                origin + egui::vec2(start as f32 * cw, 0.),
+                                egui::vec2(run.len() as f32 * cw, ch),
                             ),
                             0.,
                             bg.gamma_multiply(background_opacity),
                         );
                     }
+                    start += run.len();
                 }
             }
             if let Some(range) = self.selection.range(i, line.width()) {
@@ -611,7 +740,10 @@ impl Tab {
                     .map(|s| s.0)
                     .unwrap_or(fg);
                 let width = c.width().unwrap_or(0);
-                if !run.is_empty() && (next != fg || width != 1) {
+                // Fallback glyphs can have different advances. Anchor the
+                // following text to its terminal column, even for narrow symbols.
+                let separate = !c.is_ascii();
+                if !run.is_empty() && (next != fg || separate) {
                     painter.text(
                         origin + egui::vec2(start as f32 * cw, 0.),
                         egui::Align2::LEFT_TOP,
@@ -627,7 +759,7 @@ impl Tab {
                 }
                 run.push(c);
                 col += width;
-                if width > 1 {
+                if separate {
                     painter.text(
                         origin + egui::vec2(start as f32 * cw, 0.),
                         egui::Align2::LEFT_TOP,
@@ -660,7 +792,7 @@ impl Tab {
                         pressed: true,
                         modifiers,
                         ..
-                    } => modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift),
+                    } => modifiers.mac_cmd || modifiers.ctrl,
                     _ => false,
                 })
             });
@@ -686,23 +818,59 @@ impl Tab {
         if self.stopped() || !focused || reviewing {
             return;
         }
-        for e in ui.input(|i| i.events.clone()) {
+        // winit normally delivers Ctrl(+Shift)+V or Cmd+V as Event::Paste.
+        // Request the clipboard only if the backend did not already supply it.
+        let events = ui.input(|i| i.events.clone());
+        let received = events.iter().any(|e| matches!(e, Event::Paste(_)));
+        for e in events {
             let bytes = match e {
                 Event::Text(t) => t.into_bytes(),
                 Event::Paste(t) => {
                     let text = t.replace("\r\n", "\n").replace('\r', "\n");
-                    if text.len() > 65536
-                        || text
-                            .chars()
-                            .any(|c| c.is_control() && c != '\n' && c != '\t')
+                    self.paste_error = if text.len() > 65536 {
+                        Some("Paste exceeds 64 KiB. Split the text into smaller parts.")
+                    } else if text
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t')
                     {
+                        Some("Paste blocked because the text contains control characters.")
+                    } else {
+                        None
+                    };
+                    if self.paste_error.is_some() {
+                        ui.ctx().request_repaint();
                         continue;
                     }
                     if text.contains(['\n', '\t']) {
                         self.paste = Some(text);
+                        ui.ctx().request_repaint();
                         break;
                     }
                     self.paste_bytes(&text)
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat,
+                    ..
+                } if (key == Key::Insert && modifiers == egui::Modifiers::SHIFT)
+                    || (key == Key::V
+                        && !modifiers.alt
+                        && (modifiers.command
+                            || (cfg!(not(target_os = "macos")) && modifiers.ctrl))) =>
+                {
+                    request_paste |= !repeat;
+                    continue;
+                }
+                // egui-winit converts Linux Ctrl+X to Cut before the PTY sees it.
+                Event::Cut
+                    if !cfg!(target_os = "macos")
+                        && ui.input(|i| {
+                            i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.alt
+                        }) =>
+                {
+                    vec![24]
                 }
                 Event::Copy
                     if !cfg!(target_os = "macos")
@@ -736,10 +904,18 @@ impl Tab {
                 }
                 _ => continue,
             };
+            if self.scroll.reading() {
+                ui.ctx().request_repaint();
+            }
             self.scroll.live();
             if !self.send(bytes) {
                 break;
             }
+        }
+        if request_paste && !received && !self.stopped() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -931,6 +1107,71 @@ mod tests {
     }
 
     #[test]
+    fn symbols_and_chinese_preserve_terminal_columns() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::test_client(ctx.clone());
+        tab.screen.lock().unwrap().process("A✓中文B".as_bytes());
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, true, 14., 1.));
+        });
+        let positions: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    Some((text.galley.text(), text.pos.x))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let cw = ctx.fonts(|f| f.glyph_width(&egui::FontId::monospace(14.), 'M'));
+        let start = positions.iter().find(|p| p.0 == "A").unwrap().1;
+        for (glyph, column) in [("✓", 1.), ("中", 2.), ("文", 4.), ("B", 6.)] {
+            let x = positions.iter().find(|p| p.0 == glyph).unwrap().1;
+            assert!((x - start - column * cw).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn uniform_terminal_background_uses_one_shape_per_row() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::test_client(ctx.clone());
+        let size = egui::vec2(1180., 740.);
+        frame(&mut tab, &ctx, true, vec![], size);
+        let (cols, rows) = tab.grid_size();
+        let render = |tab: &mut Tab| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, true, 14., 1.));
+            })
+            .shapes
+            .len()
+        };
+        let plain = render(&mut tab);
+        tab.screen.lock().unwrap().process(b"\x1b[44m\x1b[2J");
+        let shapes = render(&mut tab);
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(render(&mut tab));
+        }
+        eprintln!(
+            "{cols}x{rows}, {shapes} shapes, 100 frames in {:?}",
+            start.elapsed()
+        );
+        assert_eq!(shapes, plain + usize::from(rows));
+        // Erase three cells in a different color in the middle of the first row.
+        tab.screen
+            .lock()
+            .unwrap()
+            .process(b"\x1b[1;5H\x1b[41m\x1b[3X");
+        assert_eq!(render(&mut tab), shapes + 2);
+    }
+
+    #[test]
     fn closing_a_blocked_writer_stops_the_worker() {
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.args(["-c", "exec sleep 30"]);
@@ -1039,6 +1280,57 @@ mod tests {
     }
 
     #[test]
+    fn paste_shortcuts_request_clipboard_once_and_never_forward_ctrl_v() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::test_client(ctx.clone());
+        let (tx, rx) = mpsc::sync_channel(8);
+        let _writer = std::mem::replace(&mut tab.input, tx);
+        let frame = |tab: &mut Tab, active, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 410.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, active, 14., 1.));
+            });
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|cmd| matches!(cmd, egui::ViewportCommand::RequestPaste))
+                .count()
+        };
+        let shortcut = |key, modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let insert = shortcut(Key::Insert, egui::Modifiers::SHIFT);
+        let v = shortcut(Key::V, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+        assert_eq!(frame(&mut tab, true, vec![insert]), 1);
+        assert_eq!(frame(&mut tab, true, vec![v.clone()]), 1);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            frame(&mut tab, true, vec![v.clone(), Event::Paste("test".into())]),
+            0
+        );
+        assert_eq!(rx.try_recv().unwrap(), b"test");
+        assert_eq!(
+            frame(&mut tab, false, vec![v, Event::Paste("ignored".into())]),
+            0
+        );
+        assert!(rx.try_recv().is_err());
+        frame(&mut tab, true, vec![Event::Paste("x".repeat(65537))]);
+        assert!(tab.paste_error.is_some());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn editor_modes_and_focus_apply_to_paste_and_navigation() {
         let ctx = egui::Context::default();
         let mut tab = Tab::test_client(ctx.clone());
@@ -1125,8 +1417,92 @@ mod tests {
                 anchor: (0, left),
                 end: (0, right),
             };
-            assert_eq!(selection.text(&lines), text);
+            assert_eq!(selection.text(&lines, &[]), text);
         }
+    }
+
+    #[test]
+    fn live_selection_joins_wrapped_rows_and_keeps_hard_breaks() {
+        let ctx = egui::Context::default();
+        for size in [egui::vec2(640., 396.), egui::vec2(1140., 760.)] {
+            let mut tab = Tab::test_client(ctx.clone());
+            frame(&mut tab, &ctx, true, vec![], size);
+            let cols = tab.size.cols as usize;
+            let url = format!("https://example.org/{}", "a".repeat(cols - 16));
+            tab.screen
+                .lock()
+                .unwrap()
+                .process(format!("{url}\r\nnext").as_bytes());
+            assert!(tab.screen.lock().unwrap().screen().row_wrapped(0));
+            tab.selection = Selection {
+                anchor: (2, 4),
+                end: (0, 0),
+            };
+            tab.selected_text = format!("{url}\nnext");
+            frame(&mut tab, &ctx, true, vec![Event::Copy], size);
+            assert_eq!(tab.selected_text, format!("{url}\nnext"));
+            assert!(tab.copied_until.is_some());
+            let (tx, rx) = mpsc::sync_channel(4);
+            let _writer = std::mem::replace(&mut tab.input, tx);
+            let ctrl_c = Event::Key {
+                key: Key::C,
+                physical_key: Some(Key::C),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            };
+            tab.copied_until = None;
+            frame(&mut tab, &ctx, true, vec![ctrl_c.clone()], size);
+            assert!(tab.copied_until.is_some());
+            assert!(rx.try_recv().is_err());
+            tab.selection = Selection::default();
+            frame(&mut tab, &ctx, true, vec![ctrl_c], size);
+            assert_eq!(rx.try_recv().unwrap(), [3]);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn linux_editor_cut_key_reaches_only_the_focused_terminal() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::test_client(ctx.clone());
+        let (tx, rx) = mpsc::sync_channel(8);
+        let _writer = std::mem::replace(&mut tab.input, tx);
+        for (active, focused, modifiers) in [
+            (false, true, egui::Modifiers::CTRL),
+            (true, false, egui::Modifiers::CTRL),
+            (true, true, egui::Modifiers::NONE),
+            (true, true, egui::Modifiers::CTRL),
+        ] {
+            let raw = egui::RawInput {
+                modifiers,
+                focused,
+                events: vec![Event::Cut],
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, active, 14., 1.));
+            });
+            assert_eq!(
+                rx.try_recv().ok(),
+                (active && focused && modifiers.ctrl).then_some(vec![24])
+            );
+        }
+    }
+
+    #[test]
+    fn control_space_and_paging_keep_terminal_modifiers() {
+        use egui::Modifiers as M;
+        assert_eq!(encode_key(Key::Space, M::CTRL, false), Some(vec![0]));
+        assert_eq!(
+            encode_key(Key::PageUp, M::CTRL, false).unwrap(),
+            b"\x1b[5;5~"
+        );
+        assert_eq!(
+            encode_key(Key::PageDown, M::SHIFT | M::ALT, false).unwrap(),
+            b"\x1b[6;4~"
+        );
+        assert_eq!(encode_key(Key::Insert, M::NONE, false).unwrap(), b"\x1b[2~");
     }
 
     #[test]
@@ -1175,16 +1551,22 @@ mod tests {
         ];
         let a = (1, 1);
         let b = (3, 4);
-        assert_eq!(Selection { anchor: a, end: b }.text(&lines), "βc\n\nsome");
-        assert_eq!(Selection { anchor: b, end: a }.text(&lines), "βc\n\nsome");
+        assert_eq!(
+            Selection { anchor: a, end: b }.text(&lines, &[]),
+            "βc\n\nsome"
+        );
+        assert_eq!(
+            Selection { anchor: b, end: a }.text(&lines, &[]),
+            "βc\n\nsome"
+        );
         assert_eq!(
             Selection {
                 anchor: a,
                 end: (1, 2)
             }
-            .text(&lines),
+            .text(&lines, &[]),
             "β"
         );
-        assert_eq!(Selection::default().text(&lines), "");
+        assert_eq!(Selection::default().text(&lines, &[]), "");
     }
 }
