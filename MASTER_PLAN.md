@@ -15,6 +15,10 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#21](https://github.com/nathapp-io/muxroost/issues/21) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## 0.4.0-preview.3 release checks
+
+Both preview 2 builds passed, but GitHub rejected the second platform upload after the release became immutable. Preview 3 requires both builds to pass and both archive checksums to match before publishing all four files together. Verify both downloads against their published checksums. Carry forward the manual checks in [#10](https://github.com/nathapp-io/muxroost/issues/10) and [#21](https://github.com/nathapp-io/muxroost/issues/21).
+
 ## 0.4.0-preview.2 release checks
 
 Verification updated on 27 December 2026. The [Desktop workflow for 93ced0a](https://github.com/nathapp-io/muxroost/actions/runs/52056291889) passed on Ubuntu and macOS. The [secret scan for 93ced0a](https://github.com/nathapp-io/muxroost/actions/runs/52056291789) passed. The release workflow rebuilds and checks each platform from the version tag.

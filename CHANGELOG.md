@@ -1,5 +1,10 @@
 # MuxRoost changelog
 
+## 0.4.0-preview.3
+
+- Publish Linux x86_64 and macOS Apple silicon archives and their SHA-256 files together after both platforms pass verification. Preview 2 published only the macOS archive because the release became immutable before the Linux upload.
+- Scan annotated version tags with Gitleaks. No changes to session handling or saved settings since preview 2.
+
 ## 0.4.0-preview.2
 
 Mini now groups sessions by host and keeps waiting sessions visible even when their host is collapsed. You can search terminal history, rename a session without reopening its tabs, and return to a session from recent agent events.

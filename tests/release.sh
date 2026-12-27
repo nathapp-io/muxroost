@@ -5,38 +5,28 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-export GITHUB_REPOSITORY=example/muxroost GITHUB_SHA=tested GITHUB_REF_NAME=v1.0.0-preview.2
+export GITHUB_REPOSITORY=example/muxroost GITHUB_SHA=tested GITHUB_REF_NAME=v1.0.0-preview.3
 linux=muxroost-Linux-x86_64.tar.gz
 mac=muxroost-Darwin-arm64.tar.gz
 
-# Model GitHub's refusal to overwrite assets, including across manual retries.
+# An immutable release must receive every asset in its single create command.
 cat > gh <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 case "$1 $2" in
   "api repos/example/muxroost/commits/refs/tags/$GITHUB_REF_NAME") echo "${HEAD_SHA:-tested}" ;;
-  "release view")
-    test -d ../published
-    echo "${PREVIEW:-true}"
-    echo false
-    ls ../published ;;
-  "release create"|"release upload")
-    if [[ "$2" == create ]]; then
-      [[ "$*" == *--verify-tag* ]]
-      if [[ "$3" == *-* ]]; then
-        [[ "$*" == *"--prerelease --latest=false"* ]]
-      else
-        [[ "$*" != *--prerelease* ]]
-      fi
-      mkdir ../published
+  "release create")
+    echo create >> ../calls
+    [[ "$3" == "$GITHUB_REF_NAME" && "$*" == *--verify-tag* ]]
+    if [[ "$3" == *-* ]]; then
+      [[ "$*" == *--prerelease* && "$*" == *--latest=false* ]]
+    else
+      [[ "$*" != *--prerelease* && "$*" != *--latest=false* ]]
     fi
+    mkdir ../published
     for file in "$@"; do
-      if [[ -f "$file" ]]; then
-        test ! -e "../published/${file##*/}"
-        cp "$file" ../published/
-      fi
+      if [[ -f "$file" ]]; then cp "$file" ../published/; fi
     done ;;
-  "release download") mkdir -p "$7"; cp "../published/$5" "$7/" ;;
   *) exit 2 ;;
 esac
 MOCK
@@ -51,49 +41,34 @@ package() {
     (cd dist && sha256sum "$file" > "$file.sha256")
   done
 }
-publish() { bash "$root/scripts/publish.sh" "$1"; }
+publish() { bash "$root/scripts/publish.sh"; }
 reject() {
-  if publish "$1" >rejected.log 2>&1; then
-    echo "Unexpected publication for $1" >&2
+  if publish >rejected.log 2>&1; then
+    echo "Unexpected publication for $GITHUB_REF_NAME" >&2
     exit 1
   fi
+  test ! -e calls
 }
-
-package "$linux"
-reject macos
-HEAD_SHA=moved reject linux
-echo tampered >> "dist/$linux"
-reject linux
-test ! -d published
-package "$linux"
-publish linux
-test ! -e "published/$mac"
-package "$mac"
-PREVIEW=false reject macos
-publish macos
-echo rebuilt > "dist/$mac"
-(cd dist && sha256sum "$mac" > "$mac.sha256")
-publish macos
-grep -Fxq "$mac" "published/$mac"
-rm "published/$mac.sha256"
-publish macos
-(cd published && sha256sum -c "$linux.sha256" "$mac.sha256")
-
-mv published first
-package "$mac"
-publish macos
-package "$linux"
-publish linux
-rm "published/$linux"
-publish linux
-diff -r first published
-
-mv published second
-GITHUB_REF_NAME=v1.0.0
-reject linux
-reject both
-test ! -d published
-package "$linux" "$mac"
-publish both
-diff -r first published
+for GITHUB_REF_NAME in v1.0.0-preview.3 v1.0.0; do
+  package "$linux"
+  reject
+  package "$mac"
+  reject
+  package "$linux" "$mac" muxroost-Darwin-x86_64.tar.gz
+  reject
+  package "$linux" "$mac"
+  HEAD_SHA=moved reject
+  echo tampered >> "dist/$linux"
+  reject
+  package "$linux" "$mac"
+  rm "dist/$mac.sha256"
+  reject
+  package "$linux" "$mac"
+  publish
+  test "$(cat calls)" = create
+  diff -r dist published
+  (cd published && sha256sum -c "$linux.sha256" "$mac.sha256")
+  mv published "$GITHUB_REF_NAME"
+  rm calls
+done
 echo 'Release tests passed'
