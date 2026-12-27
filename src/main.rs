@@ -273,6 +273,9 @@ struct App {
     mini: Option<mini::Desktop>,
     dashboard_monitor: Option<egui::Vec2>,
     mini_position: Option<(egui::Pos2, egui::Vec2)>,
+    focus_until: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    joined_spaces: Option<bool>,
     first_frame: bool,
     last_tick: (Instant, SystemTime),
     tabs: HashMap<sessions::Key, Tab>,
@@ -341,6 +344,9 @@ impl App {
             mini: None,
             dashboard_monitor: None,
             mini_position: None,
+            focus_until: None,
+            #[cfg(target_os = "macos")]
+            joined_spaces: None,
             first_frame: true,
             last_tick: (Instant::now(), SystemTime::now()),
             tabs: HashMap::new(),
@@ -1038,8 +1044,11 @@ impl eframe::App for App {
         // Frame timing is absent until then, even on additional layout passes.
         self.restore_after_paint(ctx, frame.info().cpu_usage.is_some());
         self.sync(ctx);
+        self.retry_focus(ctx);
         self.desktop_update(ctx);
         self.render(ctx);
+        #[cfg(target_os = "macos")]
+        self.sync_spaces();
         // Rendering can select a new pane or reconnect a host. Schedule after
         // those changes. egui subtracts one predicted frame from delayed requests.
         let (minimized, frame_time) = ctx.input(|i| {
@@ -1110,6 +1119,17 @@ fn main() -> eframe::Result<()> {
                 Box::new(move |viewport| startup_viewport(viewport, &window_geometry))
                     as eframe::WindowBuilderHook
             }),
+            // winit otherwise activates on every launch, even from a terminal.
+            // launchd is the parent when Finder, the Dock or open starts the app.
+            // Only a window created by an accessory application can later join
+            // fullscreen Spaces. mux_join_spaces restores the Dock icon.
+            #[cfg(target_os = "macos")]
+            event_loop_builder: Some(Box::new(|builder| {
+                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+                builder
+                    .with_activation_policy(ActivationPolicy::Accessory)
+                    .with_activate_ignoring_other_apps(std::os::unix::process::parent_id() == 1);
+            })),
             viewport: egui::ViewportBuilder::default()
                 .with_icon(theme::window_icon())
                 .with_transparent(true)

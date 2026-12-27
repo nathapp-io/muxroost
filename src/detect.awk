@@ -73,6 +73,9 @@ END {
         if (i <= 5 && s ~ /^[[:space:]]*(error:|api error:|■ |run failed:|fatal:)/) error = 1
         if (agent == "codex") {
             if (!busy && s ~ /would you like to (run the following command|make the following edits)|enter to confirm.*esc|press enter to confirm|enter to submit.*(esc|tab)|yes, proceed \(y\)/) waiting = 1
+            # The folder trust dialog needs both its option and its footer.
+            if (i <= 2 && s ~ /enter continue.*esc back/) dialog = 1
+            if (dialog && i <= 6 && s ~ /^[^[:alnum:]]*1\. trust and continue/) waiting = 1
             if (i <= 5 && s ~ /^[[:space:]]*›|\? for shortcuts/) idle = 1
         } else if (agent == "claude") {
             claude_work(s, i == 1 ? "" : lines[(n-i+1) % 12])

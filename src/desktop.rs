@@ -7,6 +7,8 @@ use tokio::{
     sync::watch,
 };
 
+const FOCUS_RETRY: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Default, PartialEq)]
 struct Snapshot {
     tray: bool,
@@ -255,6 +257,43 @@ impl App {
         }
     }
 
+    // Focus requests are ignored on macOS while a minimized window is still
+    // leaving the Dock. Repeat an intentional request until it takes effect.
+    pub(crate) fn request_focus(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(Win::Focus);
+        if cfg!(target_os = "macos") {
+            self.focus_until = Some(Instant::now() + FOCUS_RETRY);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn retry_focus(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.focus_until else {
+            return;
+        };
+        if ctx.input(|i| i.focused) || Instant::now() >= deadline {
+            self.focus_until = None;
+            return;
+        }
+        ctx.send_viewport_cmd(Win::Focus);
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    // Pinning alone keeps a window out of other applications' fullscreen Spaces.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_spaces(&mut self) {
+        unsafe extern "C" {
+            fn mux_join_spaces(join: i32) -> i32;
+        }
+        if self.joined_spaces == Some(self.prefs.pinned) {
+            return;
+        }
+        // Runs on the main thread and returns 0 until the window exists.
+        if unsafe { mux_join_spaces(self.prefs.pinned.into()) } != 0 {
+            self.joined_spaces = Some(self.prefs.pinned);
+        }
+    }
+
     fn desktop_action(&mut self, ctx: &egui::Context, msg: &str) {
         if let Some(b) = &mut self.bridge {
             if let Some(status) = msg.strip_prefix("tray ") {
@@ -386,7 +425,7 @@ impl App {
             }
         }
         ctx.send_viewport_cmd(Win::Minimized(false));
-        ctx.send_viewport_cmd(Win::Focus);
+        self.request_focus(ctx);
     }
 
     pub(crate) fn desktop_settings(&mut self, ui: &mut egui::Ui) {
@@ -529,6 +568,46 @@ mod tests {
             }
         }
         assert!(app.mini.is_none() && !app.prefs.pinned);
+    }
+
+    #[test]
+    fn intentional_focus_is_retried_until_the_window_is_focused() {
+        let mut app = app_with_session();
+        app.prefs.global_shortcuts = true;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, focused: bool, action: Option<&str>| {
+            let output = ctx.run(
+                egui::RawInput {
+                    focused,
+                    ..Default::default()
+                },
+                |ctx| {
+                    if let Some(action) = action {
+                        app.desktop_action(ctx, action);
+                    }
+                    app.retry_focus(ctx);
+                },
+            );
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&Win::Focus)
+        };
+        // macOS ignores a focus request while the window leaves the Dock.
+        let retries = cfg!(target_os = "macos");
+        for action in ["dashboard", "mini", "recover"] {
+            assert!(frame(&mut app, false, Some(action)), "{action}");
+            assert_eq!(frame(&mut app, false, None), retries, "{action}");
+            assert!(!frame(&mut app, true, None));
+            assert!(!frame(&mut app, false, None), "{action} stole focus back");
+        }
+        for action in ["toggle", "pin"] {
+            assert!(!frame(&mut app, false, Some(action)));
+            assert!(!frame(&mut app, false, None));
+        }
+        assert!(frame(&mut app, false, Some("dashboard")));
+        app.focus_until = Some(Instant::now() - Duration::from_millis(1));
+        assert!(!frame(&mut app, false, None));
+        assert!(app.focus_until.is_none());
     }
 
     #[test]

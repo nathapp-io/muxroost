@@ -402,7 +402,7 @@ impl App {
         ctx.send_viewport_cmd(Win::Maximized(false));
         ctx.send_viewport_cmd(Win::InnerSize(size));
         ctx.send_viewport_cmd(Win::OuterPosition(origin + (limit - size) * 0.5));
-        ctx.send_viewport_cmd(Win::Focus);
+        self.request_focus(ctx);
         ctx.request_repaint();
     }
 

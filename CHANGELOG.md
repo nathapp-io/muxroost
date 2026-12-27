@@ -1,5 +1,12 @@
 # MuxRoost changelog
 
+## Unreleased
+
+- Focus MuxRoost when Dashboard, Open Mini or Recover window restores a minimized window on macOS.
+- Show a pinned window over fullscreen applications on macOS. Unpin the window before making MuxRoost itself fullscreen. The Dock icon appears shortly after launch.
+- Launch without taking focus when started from a terminal on macOS. Opening the app from Finder or the Dock still focuses it.
+- Report the Codex folder trust prompt as waiting for input.
+
 ## 0.4.0-preview.3
 
 - Publish Linux x86_64 and macOS Apple silicon archives and their SHA-256 files together after both platforms pass verification. Preview 2 published only the macOS archive because the release became immutable before the Linux upload.
