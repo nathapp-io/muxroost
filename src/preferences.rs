@@ -130,6 +130,16 @@ impl Preferences {
             .map(String::as_str)
     }
 
+    // Desktop alerts can appear on a lock screen. Never fall back to an SSH
+    // endpoint, port or socket path when a profile has no display name.
+    pub(crate) fn notification_host(&self, host: &Host, slot: usize) -> String {
+        match self.display_name(host) {
+            Some(name) => name.to_owned(),
+            None if host.local() => "This computer".into(),
+            None => format!("Host {}", slot + 1),
+        }
+    }
+
     pub(crate) fn host_label(&self, host: &Host) -> String {
         self.display_name(host)
             .map_or_else(|| host.label(), str::to_owned)
@@ -182,16 +192,32 @@ impl Preferences {
             .storage
             .and_then(|s| eframe::get_value(s, "prefs-v1"))
             .unwrap_or_default();
-        for (i, key) in prefs.shortcuts.iter().enumerate() {
-            if !key.is_ascii_uppercase() || prefs.shortcuts[..i].contains(key) {
-                prefs.shortcuts = Self::default().shortcuts;
+        prefs.normalize();
+        prefs
+    }
+
+    fn normalize(&mut self) {
+        for (i, key) in self.shortcuts.iter().enumerate() {
+            if !key.is_ascii_uppercase() || self.shortcuts[..i].contains(key) {
+                self.shortcuts = Self::default().shortcuts;
                 break;
             }
         }
-        prefs.mini_opacity = prefs.mini_opacity.clamp(60, 100);
-        prefs.interval = prefs.interval.clamp(2, 30);
-        prefs.font_size = prefs.font_size.clamp(11., 24.);
-        prefs
+        self.mini_opacity = self.mini_opacity.clamp(60, 100);
+        self.interval = self.interval.clamp(2, 30);
+        self.font_size = if self.font_size.is_finite() {
+            self.font_size.clamp(11., 24.)
+        } else {
+            Self::default().font_size
+        };
+        self.notifications.cooldown = self.notifications.cooldown.clamp(1, 300);
+        if self.terminal.trim().is_empty() {
+            self.terminal = crate::connect::default_terminal();
+        }
+    }
+
+    pub(crate) fn terminal_executable<'a>(&'a self, launch: Option<&'a str>) -> &'a str {
+        launch.unwrap_or(&self.terminal)
     }
     pub(crate) fn trusted(&self, host: &Host) -> bool {
         (host.local() && host.socket.is_none() && host.tmux_path.is_none())
@@ -253,6 +279,26 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_settings_respect_editor_limits() {
+        let mut prefs = Preferences {
+            interval: 0,
+            font_size: f32::NAN,
+            terminal: " ".into(),
+            mini_opacity: 101,
+            shortcuts: ['F', 'F', 'B'],
+            ..Default::default()
+        };
+        prefs.notifications.cooldown = 999;
+        prefs.normalize();
+        assert_eq!(prefs.interval, 2);
+        assert_eq!(prefs.font_size, 14.);
+        assert_eq!(prefs.terminal, crate::connect::default_terminal());
+        assert_eq!(prefs.mini_opacity, 100);
+        assert_eq!(prefs.shortcuts, Preferences::default().shortcuts);
+        assert_eq!(prefs.notifications.cooldown, 300);
+    }
 
     #[test]
     fn saved_groups_are_opt_in_and_scoped_to_destination() {

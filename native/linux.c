@@ -18,6 +18,20 @@ static void no_watcher(GDBusConnection *bus, const char *name, gpointer data) {
     puts("tray No panel watcher detected. Enable AppIndicator support.");
 }
 
+// Prefer installed theme icons. An unpacked archive has the SVGs beside
+// the executable. Keep standard fallbacks for a standalone development build.
+static const char *tray_icon(const char *name, const char *fallback) {
+    if (gtk_icon_theme_has_icon(gtk_icon_theme_get_default(), name)) return name;
+    static char path[4096];
+    g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+    if (exe) {
+        g_autofree char *dir = g_path_get_dirname(exe);
+        g_snprintf(path, sizeof(path), "%s/%s.svg", dir, name);
+        if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) return path;
+    }
+    return fallback;
+}
+
 static void start_tray(void) {
     void *lib = dlopen("libayatana-appindicator3.so.1", RTLD_NOW);
     if (!lib) lib = dlopen("libappindicator3.so.1", RTLD_NOW);
@@ -30,7 +44,7 @@ static void start_tray(void) {
     if (!create || !set_menu || !set_status || !set_label || !set_icon) {
         puts("tray Incompatible AppIndicator library"); return;
     }
-    indicator = create("muxroost", "utilities-terminal", 0);
+    indicator = create("muxroost", tray_icon("muxroost", "utilities-terminal"), 0);
     menu = gtk_menu_new();
     set_menu(indicator, GTK_MENU(menu));
     set_status(indicator, 1);
@@ -59,8 +73,9 @@ static void populate(char *line) {
     if (!indicator) return;
     char **fields = g_strsplit(g_strchomp(line), "\t", -1);
     if (g_strv_length(fields) >= 4) {
-        const char *icon = !strcmp(fields[0], "attention") ? "dialog-warning" :
-                           !strcmp(fields[0], "busy") ? "system-run" : "utilities-terminal";
+        const char *icon = !strcmp(fields[0], "attention") ? tray_icon("muxroost-attention", "dialog-warning") :
+                           !strcmp(fields[0], "busy") ? tray_icon("muxroost-busy", "system-run") :
+                           tray_icon("muxroost", "utilities-terminal");
         set_icon(indicator, icon, fields[3]);
         set_label(indicator, fields[1], "");
         GList *items = gtk_container_get_children(GTK_CONTAINER(menu));

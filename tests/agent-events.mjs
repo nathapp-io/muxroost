@@ -50,6 +50,8 @@ try {
   for (const [type, state] of [
     ['session.created', 'idle'], ['session.status', 'working'],
     ['permission.asked', 'waiting'], ['permission.replied', 'working'],
+    ['question.asked', 'waiting'], ['question.replied', 'working'],
+    ['question.asked', 'waiting'], ['question.rejected', 'working'],
     ['session.idle', 'idle'], ['session.error', 'error'], ['session.deleted', 'clear'],
   ]) {
     const event = {type, properties: {status: {type: 'busy'}, prompt: 'private fixture text'}};

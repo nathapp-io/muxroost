@@ -20,6 +20,7 @@ wrappers() {
                 i=4
                 if ($i == "run") i++
                 if ($i ~ /(^|\/)codex(\.js)?$/) agent="codex"
+                else if ($i ~ /(^|\/)opencode(\.js)?$/) agent="opencode"
                 else if ($i ~ /(^|\/)claude(\.js)?$/ || $i ~ /\/claude-code\/cli\.js$/) agent="claude"
                 else if ($i ~ /(^|\/)nax(\.js|\.ts)?$/) agent=($(i+1) == "run" ? "nax-run" : "nax")
             }
@@ -32,12 +33,15 @@ detect() {
     case "$id" in ""|*[!0-9]*) return ;; esac
     case "${2##*/}" in
         codex|codex-*) agent=codex ;;
+        opencode|opencode.js|opencode-linux-*|opencode-darwin-*) agent=opencode ;;
         claude|claude-*) agent=claude ;;
         nax|nax.js) agent=${3:-nax} ;;
         node|bun|bunx|deno|[0-9]*.[0-9]*.[0-9]*) agent=$3 ;;
         *) return ;;
     esac
     [ -n "$agent" ] || return
+    # Only supplement a trusted idle hook for this same foreground agent.
+    case "$4" in ""|idle:"$agent"-[0-9]*) ;; *) return ;; esac
     mux capture-pane -p -t "%$id" 2>/dev/null | awk -v agent="$agent" '
 __CLASSIFIER__
     '
@@ -60,9 +64,9 @@ ttys=$(printf '%s\n' "$rows" | awk -F'|' '
 ' | while IFS='|' read -r first agent tty dead pane cmd event row; do
     sample=
     case "$first:$dead:$event" in
-        1:0:)
+        1:0:|1:0:idle:codex-[0-9]*|1:0:idle:claude-[0-9]*|1:0:idle:opencode-[0-9]*)
             case "${cmd##*/}" in
-                codex|codex-*|claude|claude-*|nax|nax.js|node|bun|bunx|deno|[0-9]*.[0-9]*.[0-9]*)
+                codex|codex-*|opencode|opencode.js|opencode-linux-*|opencode-darwin-*|claude|claude-*|nax|nax.js|node|bun|bunx|deno|[0-9]*.[0-9]*.[0-9]*)
                     sample=$(detect "$pane" "$cmd" "$agent" "$event" </dev/null 2>/dev/null) ;;
             esac ;;
     esac

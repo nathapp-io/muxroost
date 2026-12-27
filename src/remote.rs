@@ -2,12 +2,74 @@ use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 pub struct Config {
     pub terminal: Option<String>,
-    #[serde(default)]
     pub hosts: Vec<Host>,
 }
+
+impl Config {
+    pub fn read(path: &std::path::Path) -> Result<Self, String> {
+        let source = std::fs::read_to_string(path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => "Configuration file not found. Check the path passed at launch.",
+            std::io::ErrorKind::PermissionDenied => "Cannot read the configuration file. Check its permissions.",
+            std::io::ErrorKind::InvalidData => "Save the configuration file as UTF-8 text.",
+            _ => "Cannot read the requested configuration file. Check that the path points to a readable TOML file.",
+        })?;
+        Self::parse(&source)
+    }
+
+    fn parse(source: &str) -> Result<Self, String> {
+        // Keep launch-file validation separate from persisted profile migrations.
+        // Never render a TOML error verbatim: it includes the source line.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Launch {
+            terminal: Option<String>,
+            #[serde(default)]
+            hosts: Vec<toml::Table>,
+        }
+        let launch: Launch = toml::from_str(source).map_err(|err: toml::de::Error| {
+            let location = err.span().map(|span| {
+                let line = source.bytes().take(span.start).filter(|b| *b == b'\n').count() + 1;
+                format!(" near line {line}")
+            }).unwrap_or_default();
+            format!("Invalid configuration{location}. Check TOML syntax, terminal and [[hosts]] against example.toml.")
+        })?;
+        if launch
+            .terminal
+            .as_ref()
+            .is_some_and(|t| t.trim().is_empty() || t.chars().any(char::is_control))
+        {
+            return Err(
+                "Set terminal to an executable name or path, or omit it to use Settings.".into(),
+            );
+        }
+        let mut hosts = Vec::new();
+        for (index, fields) in launch.hosts.into_iter().enumerate() {
+            let number = index + 1;
+            if fields
+                .keys()
+                .any(|k| !matches!(k.as_str(), "alias" | "port" | "socket" | "tmux_path"))
+            {
+                return Err(format!(
+                    "Unknown setting in host {number}. Use alias, port, socket or tmux_path."
+                ));
+            }
+            let mut host: Host = fields.try_into().map_err(|_| {
+                format!("Invalid host {number}. Check alias, optional numeric port (1–65535), socket and tmux_path.")
+            })?;
+            host.validate()
+                .map_err(|why| format!("Host {number} · {why}"))?;
+            hosts.push(host);
+        }
+        Ok(Self {
+            terminal: launch.terminal,
+            hosts,
+        })
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Host {
     pub alias: String,
@@ -126,6 +188,10 @@ impl Pane {
     }
 }
 
+pub(crate) fn session_name(s: &str) -> bool {
+    valid(s) && !s.contains('.')
+}
+
 pub fn valid(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -223,7 +289,7 @@ fn parse(line: &str) -> Option<Pane> {
         title: title
             .chars()
             .filter(|c| !c.is_control())
-            .take(120)
+            .take(128)
             .collect(),
     };
     fields.next().is_none().then_some(pane)
@@ -248,7 +314,16 @@ fn parse_sample(line: &str) -> Option<Pane> {
     let mut pane = parse(row)?;
     let mut parts = sample.split(',');
     let event = parts.next()?;
-    if pane.event.is_empty() && event.ends_with("-auto") && event.len() < 32 {
+    // An idle hook describes the foreground turn. Delay the completion
+    // transition while the same agent still reports background work.
+    let pending = pane.state() == "idle"
+        && pane.source().is_some()
+        && pane
+            .event
+            .split_once(':')
+            .and_then(|(_, id)| id.split_once('-'))
+            .is_some_and(|(agent, _)| event == format!("background:{agent}-auto"));
+    if (pane.event.is_empty() || pending) && event.ends_with("-auto") && event.len() < 32 {
         pane.event = event.to_owned();
         let mut count = || {
             parts
@@ -397,7 +472,7 @@ impl Host {
     ) -> Result<crate::sessions::Key, String> {
         let mut op = String::from("new-session -d -P -F '#{pid}:#{start_time}:#{session_id}'");
         if let Some(name) = name {
-            if !valid(name) || name.contains('.') {
+            if !session_name(name) {
                 return Err("Invalid session name".into());
             }
             op.push_str(" -s ");
@@ -434,6 +509,24 @@ impl Host {
             .and_then(|id| id.parse::<u64>().ok())
             .ok_or("Missing window creation acknowledgement")?;
         Ok(reply)
+    }
+
+    pub(crate) async fn rename_session(&self, p: &Pane, name: &str) -> Result<(), String> {
+        if !session_name(name) {
+            return Err("Invalid session name".into());
+        }
+        // Validate the numeric target and rename on the same tmux connection.
+        let op = format!(
+            r#"if-shell -F -t '${id}:' '#{{==:#{{pid}}:#{{start_time}}:#{{session_id}},{pid}:{started}:${id}}}' "rename-session -t '\${id}' {name} ; display-message -p -t '\${id}:' '#{{session_name}}'""#,
+            id = p.session,
+            pid = p.server,
+            started = p.started
+        );
+        let reply = self.run(&op).await?;
+        if reply.trim() != name {
+            return Err("Session changed or rename was not acknowledged".into());
+        }
+        Ok(())
     }
 
     pub async fn kill_session(&self, p: &Pane) -> Result<String, String> {
@@ -624,7 +717,11 @@ impl Host {
             group.0 = None;
             if !status.success() {
                 let raw = String::from_utf8_lossy(&err);
-                let reason = crate::connect::failure(&raw, status.code());
+                let reason = if self.local() {
+                    crate::connect::tmux_failure(&raw.to_ascii_lowercase(), status.code(), true)
+                } else {
+                    crate::connect::failure(&raw, status.code())
+                };
                 let clean: String = raw
                     .chars()
                     .filter(|c| !c.is_control() || *c == '\n')
@@ -643,7 +740,13 @@ impl Host {
         };
         timeout(Duration::from_secs(8), request)
             .await
-            .map_err(|_| "SSH timed out".to_string())?
+            .map_err(|_| {
+                if self.local() {
+                    "Local tmux timed out"
+                } else {
+                    "SSH timed out"
+                }
+            })?
     }
 
     pub async fn list(&self) -> Result<Vec<Pane>, String> {
@@ -662,6 +765,29 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_config_errors_identify_location_without_echoing_input() {
+        let example = Config::parse(include_str!("../example.toml")).unwrap();
+        assert_eq!(example.hosts.len(), 1);
+        for (source,hint) in [
+            ("[[hosts]]\nalias = 'private-host'\nport = [", "line 3"),
+            ("[[hosts]]\nalias = 'private-host'\nport = 70000", "host 1"),
+            ("[[hosts]]\nalias = 'private-host'\nsoket = 'private-socket'", "host 1"),
+            ("[[hosts]]\nalias = 'valid'\n[[hosts]]\nalias = 'private-host'\ntmux_path = 'private-path'", "Host 2"),
+            ("terminal = '  '", "terminal"),
+        ] {
+            let reason=Config::parse(source).err().unwrap();
+            assert!(reason.contains(hint),"{reason}");
+            assert!(!reason.contains("private"));
+        }
+        let missing = Config::read(std::path::Path::new(
+            "/missing-muxroost-test/private-config.toml",
+        ))
+        .err()
+        .unwrap();
+        assert!(missing.contains("not found") && !missing.contains("private"));
+    }
+
     #[test]
     fn inventory_keeps_command_and_hook_text_out_of_session_names() {
         let p =
@@ -746,7 +872,25 @@ mod tests {
                 "background:claude-auto",
                 "background:claude-auto",
                 "background:claude-auto",
-                "background:claude-auto"
+                "background:claude-auto",
+                "idle:opencode-auto",
+                "waiting:opencode-auto",
+                "working:opencode-auto",
+                "error:opencode-auto",
+                "",
+                "background:opencode-auto",
+                "waiting:opencode-auto",
+                "working:codex-auto",
+                "working:claude-auto",
+                "working:nax-auto",
+                "background:codex-auto",
+                "background:claude-auto",
+                "waiting:opencode-789",
+                "working:opencode-auto",
+                "error:nax-auto",
+                "idle:codex-901",
+                "waiting:opencode-auto",
+                "working:opencode-auto"
             ]
         );
         assert_eq!(panes[20].work.label(), "2 subagents · 1 shell");
@@ -767,9 +911,29 @@ mod tests {
         assert_eq!(panes[37].work.label(), "1 subagent");
         assert_eq!(panes[38].work.label(), "1 shell");
         assert_eq!(panes[39].work.label(), "2 shells");
+        assert_eq!(panes[40].status_source(), "OpenCode · detected");
+        assert_eq!(panes[45].work.label(), "2 subagents · 1 shell");
+        assert_eq!(panes[50].work.label(), "2 shells");
+        assert_eq!(panes[51].work.label(), "2 subagents");
         assert_eq!(panes[4].source(), Some("nax"));
         assert_eq!(panes[7].status_source(), "Claude Code");
         assert_eq!(panes[0].status_source(), "Codex · detected");
+    }
+
+    #[tokio::test]
+    async fn rename_requires_an_exact_guarded_acknowledgement() {
+        let host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: None,
+            tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
+        };
+        let mut pane = parse("321 $0 @1 %3 10 20 0\t\tbash\ttest").unwrap();
+        host.rename_session(&pane, "renamed").await.unwrap();
+        assert!(host.rename_session(&pane, "no-ack").await.is_err());
+        assert!(host.rename_session(&pane, "bad;name").await.is_err());
+        pane.started += 1;
+        assert!(host.rename_session(&pane, "renamed").await.is_err());
     }
 
     #[tokio::test]
@@ -1147,6 +1311,11 @@ async fn disposable_local_server() {
     assert_eq!(crate::sessions::Key::of(1, &separate), duplicate);
     assert!(second.preview(&pane).await.is_err());
     assert!(second.window(&pane).await.is_err());
+    assert!(second.rename_session(&pane, "wrong-server").await.is_err());
+    second.rename_session(&separate, "renamed").await.unwrap();
+    let renamed = second.list().await.unwrap().remove(0);
+    assert_eq!(renamed.title, "renamed");
+    assert!(renamed.same(&separate));
     assert_eq!(second.list().await.unwrap().len(), 1);
     second.run("kill-server").await.unwrap();
 

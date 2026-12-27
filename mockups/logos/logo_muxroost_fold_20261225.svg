@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" fill="#111418">
+  <title>MuxRoost — Fold Owl</title>
+  <path d="M5 12L64 42L123 12L113 36L78 54L64 80L50 54L15 36Z"/>
+  <path d="M10 45L26 53V74L57 94V116L10 83ZM118 45L102 53V74L71 94V116L118 83Z"/>
+  <circle cx="40" cy="66" r="8"/><circle cx="88" cy="66" r="8"/>
+</svg>

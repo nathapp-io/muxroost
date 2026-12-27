@@ -25,7 +25,7 @@
 - (void)update:(NSString *)line {
     NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
     if (!self.item || parts.count < 4) return;
-    self.item.button.title = [@"MR " stringByAppendingString:parts[1]];
+    self.item.button.title = self.item.button.image ? parts[1] : [@"MR " stringByAppendingString:parts[1]];
     self.item.button.toolTip = parts[3];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MuxRoost"];
     menu.autoenablesItems = NO;
@@ -73,7 +73,15 @@ void mux_desktop(int tray, int mini, int pin) {
         MuxMenu *menu = [MuxMenu new];
         if (tray) {
             menu.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-            menu.item.button.title = @"MR";
+            NSImage *owl = [NSImage imageNamed:@"ShellOwlTemplate"];
+            if (owl) {
+                owl.template = YES;
+                owl.size = NSMakeSize(18, 18);
+                menu.item.button.image = owl;
+                menu.item.button.imagePosition = NSImageLeft;
+            } else {
+                menu.item.button.title = @"MR";
+            }
             puts("tray Menu bar enabled");
         }
         if (mini) bind_shortcuts(mini,pin);

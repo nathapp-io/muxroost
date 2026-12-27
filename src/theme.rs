@@ -69,28 +69,177 @@ pub(crate) fn install(ctx: &egui::Context) {
     });
 }
 
-/// Reproduce the geometry of assets/muxroost.svg with scalable egui shapes.
+pub(crate) fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/muxroost.png"))
+        .expect("invalid embedded MuxRoost icon")
+}
+
 pub(crate) fn mark(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(34., 34.), egui::Sense::hover());
-    let painter = ui.painter();
-    let scale = rect.width() / 128.;
-    let point = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
-    let line = |a, b, stroke| painter.line_segment([a, b], stroke);
-    painter.rect_filled(rect, 7, Color::from_rgb(12, 18, 29));
-    let terminal = Rect::from_min_max(point(16., 22.), point(112., 106.));
-    let outline = Stroke::new(5. * scale, Color::from_rgb(103, 225, 196));
-    painter.rect_filled(terminal, 3, Color::from_rgb(25, 36, 53));
-    painter.rect_stroke(terminal, 3, outline, egui::StrokeKind::Middle);
-    line(point(17., 42.), point(111., 42.), outline);
-    line(point(75., 43.), point(75., 105.), outline);
-    line(point(77., 74.), point(110., 74.), outline);
-    let prompt = Stroke::new(6. * scale, Color::from_rgb(236, 243, 252));
-    painter.add(egui::Shape::line(
-        vec![point(31., 58.), point(44., 71.), point(31., 84.)],
-        prompt,
-    ));
-    line(point(48., 85.), point(61., 85.), prompt);
-    painter.circle_filled(point(29., 32.), 3. * scale, Color::from_rgb(255, 197, 110));
+    let id = egui::Id::new("muxroost-shell-owl");
+    let texture = ui
+        .ctx()
+        .data(|data| data.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/shell-owl.png"))
+                .expect("invalid embedded Shell Owl mark");
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            let texture = ui
+                .ctx()
+                .load_texture("Shell Owl", image, egui::TextureOptions::LINEAR);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id, texture.clone()));
+            texture
+        });
+    ui.image((texture.id(), vec2(34., 34.)));
+}
+
+pub(crate) fn toolbar_spacing(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.interact_size.y = 28.;
+    spacing.button_padding = vec2(6., 2.);
+    spacing.item_spacing = vec2(3., 2.);
+}
+
+pub(crate) enum ToolIcon {
+    Dashboard,
+    Single,
+    Back,
+    Settings,
+    Sidebar(bool),
+    Expand,
+    Minimize,
+    Pin(bool),
+    Find,
+    Selection,
+    Screen,
+    Paste,
+}
+
+pub(crate) fn tool_button(ui: &mut Ui, icon: ToolIcon, label: &str, enabled: bool) -> Response {
+    let selected = matches!(icon, ToolIcon::Pin(true) | ToolIcon::Sidebar(true));
+    let response = ui
+        .add_enabled(
+            enabled,
+            egui::Button::new("").frame(false).min_size(vec2(28., 28.)),
+        )
+        .on_hover_text(label)
+        .on_disabled_hover_text(label);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    });
+    let painter = ui
+        .painter()
+        .with_clip_rect(ui.clip_rect().intersect(response.rect));
+    let highlighted = response.hovered() || response.has_focus();
+    if selected || highlighted {
+        painter.rect_filled(
+            response.rect,
+            5,
+            if selected {
+                Color::from_rgb(32, 57, 51)
+            } else {
+                EDGE
+            },
+        );
+    }
+    let color = if !response.enabled() {
+        DIM.gamma_multiply(0.42)
+    } else if selected {
+        MINT
+    } else if highlighted {
+        INK
+    } else {
+        Color::from_rgb(193, 203, 215)
+    };
+    let pen = Stroke::new(1.5_f32, color);
+    let at = |x, y| response.rect.center() + vec2(x - 8., y - 8.);
+    let line = |points: &[(f32, f32)]| {
+        painter.add(egui::Shape::line(
+            points.iter().map(|&(x, y)| at(x, y)).collect(),
+            pen,
+        ));
+    };
+    let outline = |x, y, w, h| {
+        painter.rect_stroke(
+            Rect::from_min_size(at(x, y), vec2(w, h)),
+            1.5,
+            pen,
+            egui::StrokeKind::Middle,
+        );
+    };
+    match icon {
+        ToolIcon::Dashboard => {
+            for y in [1., 9.] {
+                for x in [1., 9.] {
+                    outline(x, y, 5.5, 5.5);
+                }
+            }
+        }
+        ToolIcon::Single => outline(1., 2., 14., 12.),
+        ToolIcon::Sidebar(_) => {
+            outline(1., 2., 14., 12.);
+            line(&[(6., 2.), (6., 14.)]);
+        }
+        ToolIcon::Settings => {
+            for (y, x) in [(3., 5.), (8., 11.), (13., 5.)] {
+                line(&[(1., y), (x - 2., y)]);
+                line(&[(x + 2., y), (15., y)]);
+                painter.circle_stroke(at(x, y), 2., pen);
+            }
+        }
+        ToolIcon::Back => {
+            line(&[(7., 2.), (1., 8.), (7., 14.)]);
+            line(&[(1., 8.), (15., 8.)]);
+        }
+        ToolIcon::Minimize => line(&[(2., 12.), (14., 12.)]),
+        ToolIcon::Expand => {
+            line(&[(9., 1.), (15., 1.), (15., 7.)]);
+            line(&[(1., 9.), (1., 15.), (7., 15.)]);
+            line(&[(15., 1.), (1., 15.)]);
+        }
+        ToolIcon::Pin(_) => {
+            line(&[(4., 2.), (12., 2.)]);
+            line(&[
+                (5., 2.),
+                (5., 7.),
+                (2., 10.),
+                (14., 10.),
+                (11., 7.),
+                (11., 2.),
+            ]);
+            line(&[(8., 10.), (8., 16.)]);
+        }
+        ToolIcon::Find => {
+            painter.circle_stroke(at(6.5, 6.5), 5., pen);
+            line(&[(10., 10.), (15., 15.)]);
+        }
+        ToolIcon::Selection => {
+            line(&[(4., 10.), (1., 10.), (1., 1.), (10., 1.), (10., 4.)]);
+            outline(6., 6., 9., 9.);
+        }
+        ToolIcon::Screen => {
+            outline(1., 2., 14., 10.);
+            line(&[(8., 12.), (8., 15.)]);
+            line(&[(4., 15.), (12., 15.)]);
+        }
+        ToolIcon::Paste => {
+            line(&[
+                (5., 3.),
+                (2., 3.),
+                (2., 15.),
+                (14., 15.),
+                (14., 3.),
+                (11., 3.),
+            ]);
+            outline(5., 1., 6., 4.);
+            line(&[(5., 8.), (11., 8.)]);
+            line(&[(5., 11.), (10., 11.)]);
+        }
+    }
+    response
 }
 
 pub(crate) enum Icon {
@@ -100,8 +249,9 @@ pub(crate) enum Icon {
 }
 
 pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let size = ui.spacing().interact_size.y.min(36.);
     let response = ui
-        .add(egui::Button::new("").min_size(vec2(36., 36.)))
+        .add(egui::Button::new("").min_size(vec2(size, size)))
         .on_hover_text(label);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -135,6 +285,20 @@ pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_owl_assets_decode_and_render() {
+        let icon = window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba[3], 0);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                mark(ui);
+                mark(ui);
+            });
+        });
+    }
 
     #[test]
     fn shell_breakpoints() {

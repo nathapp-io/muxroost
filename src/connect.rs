@@ -71,13 +71,25 @@ pub fn failure(stderr: &str, exit: Option<i32>) -> &'static str {
         "SSH timed out"
     } else if exit == Some(255) {
         "SSH connection failed"
-    } else if e.contains("no server running")
-        || e.contains("no sessions")
-        || (e.contains("connecting to") && e.contains("no such file"))
+    } else {
+        tmux_failure(&e, exit, false)
+    }
+}
+
+pub fn tmux_failure(lowercase: &str, exit: Option<i32>, local: bool) -> &'static str {
+    if lowercase.contains("no server running")
+        || lowercase.contains("no sessions")
+        || (lowercase.contains("connecting to") && lowercase.contains("no such file"))
     {
         "No server"
-    } else if exit == Some(127) || (e.contains("tmux") && e.contains("not found")) {
-        "Remote tmux not found"
+    } else if exit == Some(127) || (lowercase.contains("tmux") && lowercase.contains("not found")) {
+        if local {
+            "Local tmux not found"
+        } else {
+            "Remote tmux not found"
+        }
+    } else if local {
+        "Local tmux command failed"
     } else {
         "Remote tmux command failed"
     }
@@ -90,9 +102,12 @@ pub fn hint(status: &str) -> &'static str {
         "SSH configuration error" => "Check SSH configuration and file permissions before retrying.",
         "Unknown SSH host" => "Check the alias in ~/.ssh/config or enter a hostname.",
         "SSH connection refused" => "Check the SSH port and whether the server accepts connections.",
+        "Local tmux not found" => "Run command -v tmux on this computer. Install tmux or choose Edit host → Socket and tmux path to set its executable.",
+        "Local tmux timed out" | "Local tmux command failed" => "Check the local socket and executable under Edit host → Socket and tmux path. Connection details includes a diagnostic command.",
         "Remote tmux not found" => "SSH reached the host. Run command -v tmux on the server. Install tmux if missing, or set tmux_path in the host config.",
-        "Unexpected inventory" => "Unexpected output from the remote shell. Check startup messages and the tmux version.",
-        "No server" => "SSH connected. No sessions on this socket. Start one or check your tmux socket name.",
+        "Output exceeded 64 KiB" => "Inventory exceeds 64 KiB. Check shell startup output and the number and length of pane entries.",
+        "Unexpected inventory" => "Unexpected output from the shell. Check startup messages and the tmux version.",
+        "No server" => "No sessions on this socket. Choose + Session to start one, or check the socket name in Edit host.",
         "SSH timed out" | "SSH connection failed" => "Check the network, VPN or jump host and test SSH in a terminal.",
         "Connecting" | "Online" => "",
         _ => "Run the copied diagnostic command in a terminal to see the exact error.",
@@ -102,6 +117,18 @@ pub fn hint(status: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_socket_messages_do_not_suggest_ssh() {
+        for (error, code, status) in [
+            ("no server running on /tmp/fixture", 1, "No server"),
+            ("tmux: not found", 127, "Local tmux not found"),
+            ("connection refused", 1, "Local tmux command failed"),
+        ] {
+            assert_eq!(tmux_failure(error, Some(code), true), status);
+            assert!(!hint(status).contains("SSH"));
+        }
+    }
+
     #[test]
     fn only_literal_aliases() {
         assert_eq!(

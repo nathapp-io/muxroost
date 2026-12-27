@@ -1367,6 +1367,7 @@ dependencies = [
 name = "muxroost"
 version = "0.4.0-preview.2"
 dependencies = [
+ "ab_glyph",
  "cc",
  "eframe",
  "libc",

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+ <title>MuxRoost — Perch</title>
+ <rect width="128" height="128" rx="30" fill="#FFCC60"/>
+ <path fill="#2D202C" d="M27 95V22L45 36Q64 29 83 36L101 22V61Q101 95 67 95Z"/>
+ <path fill="#FFCC60" d="M35 44Q54 44 64 55Q74 44 93 44C93 67 81 71 64 81C47 71 35 67 35 44"/>
+ <g fill="#2D202C"><circle cx="50" cy="58" r="6"/><circle cx="78" cy="58" r="6"/><path d="M58 68H70L64 75Z"/><rect x="23" y="101" width="82" height="7" rx="3.5"/></g>
+</svg>

@@ -1,13 +1,15 @@
 # Simulated processes and tmux panes for the actual inventory script.
 ps() {
     echo ps >&3
-    for id in 3 4 5 6; do
+    for id in 3 4 5 6 42 43; do
         case ",$3," in *,pts/$id,*) ;; *) continue ;; esac
         printf 'pts/%s ' "$id"
         case "pts/$id" in
             pts/3) echo 'Sl+ bun /bin/nax chat' ;;
             pts/4) echo 'S+ node /bin/unrelated.js private-argument' ;;
             pts/5) echo 'S+ /opt/bun /bin/nax.js run feature private-argument' ;;
+            pts/42) echo 'Sl+ node /opt/opencode-ai/bin/opencode private-argument' ;;
+            pts/43) echo 'S+ bun run /bin/opencode.js' ;;
             pts/6) echo 'S node /bin/codex' ;;
         esac
     done
@@ -17,12 +19,19 @@ fixture() {
     [ "$1" = -u ] || return 1
     shift
     if [ "$1" = list-panes ]; then
-        for pair in 1:codex 2:claude 3:bun 4:node 5:bun 6:node 7:bash 8:codex 9:claude 10:nax 11:codex 12:claude 13:nax 14:codex 15:codex 16:claude 17:codex 18:nax 19:codex 20:bash 21:nax 22:claude 23:codex 24:claude 25:codex 26:nax 27:claude 28:nax 29:nax 30:codex 31:claude 32:claude 33:claude 34:claude 35:claude 36:claude 37:claude 38:claude 39:claude 40:claude; do
+        for pair in 1:codex 2:claude 3:bun 4:node 5:bun 6:node 7:bash 8:codex 9:claude 10:nax 11:codex 12:claude 13:nax 14:codex 15:codex 16:claude 17:codex 18:nax 19:codex 20:bash 21:nax 22:claude 23:codex 24:claude 25:codex 26:nax 27:claude 28:nax 29:nax 30:codex 31:claude 32:claude 33:claude 34:claude 35:claude 36:claude 37:claude 38:claude 39:claude 40:claude \
+            41:opencode 42:node 43:bun 44:opencode 45:opencode 46:opencode-linux-x64 47:opencode 48:codex 49:claude 50:nax 51:codex 52:claude 53:opencode 54:opencode 55:nax 56:codex 57:opencode 58:opencode; do
             id=${pair%:*}
             cmd=${pair#*:}
             event=
             dead=0
             if [ "$id" = 8 ]; then event=idle:claude-123; fi
+            case "$id" in
+                51) event=idle:codex-123 ;;
+                52) event=idle:claude-456 ;;
+                53) event=waiting:opencode-789 ;;
+                56) event=idle:codex-901 ;;
+            esac
             if [ "$id" = 15 ]; then dead=1; fi
             printf '/dev/pts/%s|%s|%%%s|%s|%s|321 $0 @1 %%%s 10 20 0\t%s\t%s\tdev|test\n' "$id" "$dead" "$id" "$cmd" "$event" "$id" "$event" "$cmd"
         done
@@ -64,6 +73,23 @@ fixture() {
         %38) printf '%s\n' '✻ Worked for 1m · done 18:30' '✻ Waiting for 1 background agent to finish' '────────' '❯ ' '────────' '← 2 agents' ;;
         %39) printf '%s\n' '✻ Worked for 32s · done 11:58 PM · 1 shell still running' '✔ Update installed · /restart to apply' '────────' '❯ ' '────────' '  ⏵⏵ bypass permissions on · 1 shell · ← 2 agents · ↓ to manage' ;;
         %40) printf '%s\n' '✻ Worked for 1m · done 18:30 · 2 shells still running' '────────' '❯ ' '────────' '← 3 agents · ↓ to manage' ;;
+        %41) printf '%s\n' '┃ Ask anything… "private-text"' '┃ Build · Big Pickle OpenCode Zen' 'tab agents   ctrl+p commands' '● Tip Run /connect to add an AI provider' ;;
+        %42) printf '%s\n' 'Permission required' 'private-text' 'Allow once   Allow always   Reject' ;;
+        %43) echo 'esc  interrupt' ;;
+        %44) echo 'API Error: private-text' ;;
+        %45) echo 'private-text about permission required for something' ;;
+        %46) echo '2 subagents running · 1 background shell' ;;
+        %47) printf '%s\n' 'esc interrupt' 'Permission required' ;;
+        %48) printf '%s\n' 'Would you like to run the following command?' 'Working (2s · esc to interrupt)' '› ' ;;
+        %49) printf '%s\n' 'Do you want to proceed?' 'Thinking… (esc to interrupt)' '❯ ' ;;
+        %50) printf '%s\n' 'Approval required' 'esc to interrupt · ctrl+b to background' ;;
+        %51) echo '2 background terminals running · /ps to view' ;;
+        %52) echo '❯ ' ; echo '← 3 agents · ↓ to manage' ;;
+        %54) printf '%s\n' 'Permission required' 'esc interrupt' ;;
+        %55) echo 'Background task build failed · / commands' ;;
+        %56) echo '› ' ;;
+        %57) echo '  3. Type your own answer  ' ;;
+        %58) echo 'esc again to interrupt' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
     esac
 }

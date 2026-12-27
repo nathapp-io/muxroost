@@ -1,4 +1,4 @@
-# MuxRoost
+# <img src="assets/muxroost.svg" width="40" align="center" alt=""> MuxRoost
 
 Monitor local and remote tmux sessions from a Linux or macOS desktop. Preview one pane live, attach in a terminal tab or your usual terminal, and keep watching other work from a compact pinned window.
 
@@ -15,27 +15,37 @@ cd muxroost-Linux-x86_64
 sh install.sh
 ```
 
-Quit any old instance first. Open **MuxRoost** from Applications or run `~/.local/bin/muxroost`. The installer replaces the per-user MuxRoost executable, icon and launcher. No sudo is needed. To run without installing, use `./muxroost` in the extracted directory. Verify the version in Settings. Linux requires OpenSSH, OpenGL, and the desktop's keyboard libraries including libxkbcommon-x11-0 for X11. For the 0.4 preview on Ubuntu 24.04, install GTK 3, Ayatana AppIndicator and the notification utility with `sudo apt install libgtk-3-0t64 libayatana-appindicator3-1 libnotify-bin`. GNOME also needs a panel extension that supports AppIndicator.
+Quit any old instance first. Open **MuxRoost** from Applications or run `~/.local/bin/muxroost`. The installer replaces the per-user MuxRoost executable, icon and launcher. No sudo is needed. To run without installing, use `./muxroost` in the extracted directory. Verify the version in Settings. Install tmux on each machine whose sessions you want to monitor, including this computer for local sessions. Linux requires OpenSSH, OpenGL, and the desktop's keyboard libraries including libxkbcommon-x11-0 for X11. For the 0.4 preview on Ubuntu 24.04, install GTK 3, Ayatana AppIndicator and the notification utility with `sudo apt install libgtk-3-0t64 libayatana-appindicator3-1 libnotify-bin`. GNOME also needs a panel extension that supports AppIndicator.
 
 On macOS, check the corresponding checksum with `shasum -a 256 -c *.sha256`, expand the tarball and run `sh install.sh` from the package directory. The app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded previews. A local source build is also available.
 
 ## Daily use
 
-These instructions cover the source tree. Published preview artifacts may have earlier controls. Linux and macOS builds have passed CI. Physical checks remain open for focus, display removal, fullscreen and recovery after minimize.
+These instructions cover the source tree. Published preview artifacts may have earlier controls. Physical checks remain open for focus, display removal, fullscreen and recovery after minimize.
 
 1. Pick **SSH** or **Local**. Enter the host and optional username or choose a literal alias from the main SSH config. Verify the server fingerprint using OpenSSH in a terminal first. Background polling requires a login that works without prompts. Private keys and passwords stay with OpenSSH.
 2. Use **Socket and tmux path** for a named tmux server or custom executable. MuxRoost checks the normal PATH plus common system, Homebrew, Snap, Nix and user locations. If a session is missing, compare the account, socket and `command -v tmux` in your normal login.
-3. Choose **Save host**, **Save and connect**, or **Connect once**. A trusted configuration file passed explicitly at launch, such as `muxroost /path/to/muxroost.toml`, always requests connections to its hosts. See [example.toml](example.toml). The configured Linux terminal must support an xterm-style `-e` option.
-4. Select a host for **+ Session** or browse all hosts. Press **/** on the dashboard to search by session, host, command, status or pane ID. Star a session to pin it. The **•••** menu offers mute, **+ Window**, **Copy attach** and protection. Stars and mutes survive a temporary poll failure when the same tmux server and session return. Disconnecting or replacing the server clears them. Activity records changes and cannot establish success.
+3. Choose **Save host**, **Save and connect**, or **Connect once**. For an initial test, **Connect once** leaves your saved profiles unchanged. When editing an existing profile, Enter saves your changes. On a new host, Enter in the SSH host, username or port field connects once.
+4. Select a host for **+ Session** or browse all hosts. Press **/** on the dashboard to search by session, host, command, status or pane ID. Star a session to pin it. The **•••** menu offers **Rename session**, mute, **+ Window**, **Copy attach** and protection. Stars and mutes survive a temporary poll failure when the same tmux server and session return. Disconnecting or replacing the server clears them. Activity records changes and cannot establish success.
 5. Click a row or use **↑** and **↓** to preview sessions in the displayed order. Press **Enter** to open the highlighted session in a terminal tab. Leave the search field or other text controls before using these keys. Select a window and pane from the preview dropdown. Pause or copy the read-only snapshot of up to 100 lines and 64 KiB. If the pane moves to another window or the link disappears, refresh the session list and select the pane again. Double-click a row or choose **Open here** for a terminal tab. **External** opens a separate client that can stay attached after you quit MuxRoost. Clients can share tmux layout and selection. If the terminal cannot launch, choose **Copy attach** in the preview and run the command in your terminal.
-6. In a terminal tab, choose **Split** and another session. Click the terminal you want to type in. **Single pane** returns to the primary session. Switching to **Dashboard** leaves clients attached. Use **Expand workspace** on wide screens to hide the sidebar.
-7. Drag to highlight terminal text, then use **Copy selection**, Ctrl+Shift+C on Linux or Cmd+C on macOS. **Copy screen** copies visible lines. Review pastes containing line breaks or tabs before sending. Use an external terminal for applications requiring complex glyph shaping or full mouse support.
+6. In a terminal tab, choose **Split** and another session. On narrow windows, find **Split** and **Single pane** in the **+** menu. Click the terminal you want to type in. **Single pane** returns to the primary session. Switching to **Dashboard** leaves clients attached. Use **Expand workspace** on wide screens to hide the sidebar.
+7. Mini and expanded terminals share four icons at the right of each session header. Hover to identify **Copy selection**, **Copy screen**, **Paste** and **Find**. Drag to highlight terminal text, then use **Copy selection**, Ctrl+Shift+C on Linux or Cmd+C on macOS. **Copy screen** copies visible lines. Choose **Paste** in the focused terminal or use Ctrl+Shift+V on Linux, Cmd+V on macOS, or Shift+Insert. Review line breaks and tabs before choosing **Paste into terminal**. Pastes over 64 KiB or containing other control characters are blocked. Use an external terminal for applications requiring complex glyph shaping or full mouse support.
 
 ### Terminal input and disconnects
 
-Embedded terminals follow application cursor mode for arrows, Home and End. When the application enables bracketed paste, MuxRoost marks both single-line and reviewed pastes. A selection that overlaps either cell of a wide character copies the whole character.
+Embedded terminals follow application cursor mode for arrows, Home and End. When the application enables bracketed paste, MuxRoost marks both single-line and reviewed pastes. A selection that overlaps either cell of a wide character copies the whole character. In live output, copying a selection joins automatically wrapped rows and preserves explicit line breaks. History snapshots and **Copy screen** retain visible row breaks.
 
 When the terminal detects a disconnect, it stops accepting input and clears any paste awaiting review. Close the tab and open a fresh attachment. Check the session before repeating a command because some input may already have reached the host.
+
+The embedded terminal uses fonts installed on the desktop for Chinese and extra symbols. On Ubuntu, run `sudo apt install fontconfig fonts-noto-cjk fonts-noto-core fonts-dejavu-core` if characters appear as boxes, then restart MuxRoost. On macOS the app looks for built-in fonts including PingFang and Apple Symbols.
+
+On Linux, Ctrl+C copies a selection or sends an interrupt when nothing is selected. Ctrl+X reaches terminal editors. Ctrl+Space sends the null byte used by some tmux prefix bindings. Insert, Delete, Page Up and Page Down preserve modifiers, with Shift+Insert reserved for paste.
+
+### Terminal search
+
+Click the magnifying glass in a terminal header or press **Ctrl+Shift+F** on Linux or **Cmd+Shift+F** on macOS. In a split view, the shortcut searches the focused terminal. If you assigned F to a window shortcut, use the magnifying glass. Search matches exact, case-sensitive text within each captured row. The newest match is highlighted in gold and the others in mint. **Enter** moves to the next match, **Shift+Enter** moves to the previous one and **Esc** closes search.
+
+Search uses the current wheel snapshot or fetches up to 1,000 earlier lines plus the visible pane, capped at 64 KiB. If history is unavailable, search falls back to the visible terminal. Close and reopen to refresh the snapshot. The query stays on your computer and never reaches the shell.
 
 ### Terminal links
 
@@ -51,6 +61,14 @@ In full and compact terminals, use the mouse wheel or trackpad over the terminal
 
 The plain-text snapshot is limited to 1,000 previous lines and 64 KiB including the visible screen. It stays in memory while you read. Fetching it does not move other tmux clients into copy mode. A full-screen application may keep its own history outside tmux. In that case use its scrolling controls.
 
+### Optional startup file
+
+Pass a trusted UTF-8 TOML file explicitly with `muxroost /path/to/muxroost.toml`. MuxRoost connects to the listed hosts on that launch, even when saved SSH reconnection is off. The file does not add them to your saved profiles. Start with [example.toml](example.toml). Each `[[hosts]]` entry needs an `alias` and can include `port`, `socket` and `tmux_path`. Use `:local` for this computer and omit the SSH port.
+
+Check the line number or host entry shown if loading fails. An invalid entry or unknown setting causes the whole launch file to be ignored. Saved startup preferences still apply. Keep passwords and private keys out of the file.
+
+On Linux, set `terminal` before the first host entry to override the external terminal for this launch. Provide an executable name or path that accepts `-e`, without arguments. In **Settings**, choose **Use saved terminal instead** to end the override or **Reset external terminal** to restore the default preference.
+
 ### SSH recovery
 
 Background inventory, previews and tmux commands disable SSH agent, port and X11 forwarding. X11 forwarding lets remote graphical programs display windows on your desktop. Interactive terminal attachments continue to use your OpenSSH forwarding preferences.
@@ -63,7 +81,7 @@ After sleep, MuxRoost brings idle SSH polls forward if the retry clock stopped w
 
 Choose **+ Add host** or select a host and click **Edit host** beside its name. Enter the SSH host, username, optional port and group. Set **Display name** to a short label such as **Build server**. You can search by name or address. Clearing the name restores the address label. The name is local to MuxRoost and leaves your SSH configuration unchanged. A blank username or port uses your SSH defaults. Type a group name or choose an existing group. Clear the group field to return a profile to **Ungrouped**.
 
-**Save host** stores the profile without initiating a connection. **Save and connect** also opens the host. **Connect once** leaves saved profiles unchanged. A change to the SSH destination or tmux socket saves a separate profile so existing tabs and protections stay with their original destination. Use **Settings → Saved profiles** to edit or forget old entries. Grouping does not enable automatic SSH connections.
+**Save host** stores the profile without initiating a connection. **Save and connect** also opens the host. **Connect once** leaves saved profiles unchanged. A change to the SSH destination or tmux socket saves a separate profile so existing tabs and protections stay with their original destination. Use **Settings → Saved profiles** to edit or forget old entries. Grouping does not enable automatic SSH connections. Forgetting a profile removes its saved tab and lock records. Protections for that host in the current workspace remain in effect.
 
 Use **Connect all** or **Disconnect all** under a saved group to act on its members. Connecting preserves already connected sessions. Disconnecting detaches embedded tabs for the group. Busy hosts and profiles with a different active tmux path are skipped. Saved profiles remain available.
 
@@ -71,7 +89,7 @@ Use **Connect all** or **Disconnect all** under a saved group to act on its memb
 
 Mini shows how long MuxRoost has continuously observed each session’s current status. The timer resets when the status changes or monitoring is interrupted. A session already working when you connect starts at zero.
 
-Click an alert to open the matching terminal in the current view. Mini stays compact. MuxRoost ignores stale session identities. Linux supports clicks for up to two minutes when the desktop and `notify-send` support actions. On macOS, launch the packaged app and allow notifications. The standalone macOS executable displays passive alerts.
+On Linux, installed builds request a Shell Owl icon with the matching Mini symbol for Codex, Claude Code, OpenCode or nax. An amber ring marks waiting and error alerts. Other agents use the standard Shell Owl icons. Your desktop controls whether notification icons appear. Click an alert to open the matching terminal in the current view. Mini stays compact. MuxRoost ignores stale session identities. Linux supports clicks for up to two minutes when the desktop and `notify-send` support actions. On macOS, launch the packaged app and allow notifications. The standalone macOS executable displays passive alerts.
 
 Minimize the window to keep monitoring. The Linux indicator or macOS menu bar shows the combined active, working and background session count, or an exclamation mark with the unmuted attention count. Some panels show just the icon. Open the menu for exact counts and up to 30 sessions, with attention first. Select a session to open its compact terminal. **Dashboard**, **Open Mini**, quiet mode and quit are also available. Closing the main window quits the app.
 
@@ -85,23 +103,29 @@ Minimize the window to keep monitoring. The Linux indicator or macOS menu bar sh
 
 Global shortcuts start off. When enabled, **Ctrl+Alt+M** toggles Mini and **Ctrl+Alt+P** toggles Pin from another app. Neither shortcut requests keyboard focus. To intentionally focus MuxRoost, choose **Open Mini** or **Dashboard** from the tray. On macOS use Control+Option with US key positions. Changing a letter also changes its in-app shortcut. On X11 an existing binding can prevent registration. On Wayland the desktop must support the GlobalShortcuts portal and may ask you to approve or change the keys. The compositor may restrict focus requests.
 
-**Codex, Claude Code and nax** work without hooks. Start the agent in a monitored tmux pane. MuxRoost checks the foreground command and uses the last 12 nonblank lines of the visible screen to recognize busy indicators, questions, approvals, errors and idle prompts. Preview labels these estimates **detected**. A recognized `nax run` returning to its shell can also trigger a turn-ended alert. This says nothing about whether the run succeeded.
+**Codex, Claude Code, nax and OpenCode** work without hooks. Start the agent in a monitored tmux pane. MuxRoost checks the foreground command and uses the last 12 nonblank lines of the visible screen to recognize busy indicators, questions, approvals, errors and idle prompts. Preview labels these estimates **detected**. A recognized `nax run` returning to its shell can also trigger a turn-ended alert. This says nothing about whether the run succeeded.
 
 **Background work** appears as a blue badge when an agent is ready for input but its visible footer reports outstanding work. Mini shows counts per session and totals across sessions. A linked tmux pane contributes once to the totals. Subagents, shells (including Codex background terminals) and other tasks have separate counts. Claude Code’s background wait count takes priority. When only its arrow-prefixed agent switcher count is visible, MuxRoost subtracts the main thread. The detector also recognizes nax job summaries. A total with no breakdown appears as tasks. Working, input requests and recognizable failures take priority over the background badge.
 
 The detector reads visible text only. It never opens an agent’s task menu or runs slash commands. Hidden, cropped, translated or expired indicators can lead to missing or inaccurate counts. With automatic detection, a turn-ended alert waits while the pane still shows background work and can fire when it returns to idle.
 
-Detection runs on the tmux host with standard shell tools including `awk` and, for wrappers such as Bun and Node, `ps`. Polling returns status alongside the usual inventory. Screen text and process arguments stay on that host during detection. Opening a preview or terminal still requests its contents. Short turns, custom prompts, translated interfaces and unrecognized wrappers can produce missed or incorrect states. Existing pane events take priority. Unrecognized screens fall back to tmux activity.
+Detection runs on the tmux host with standard shell tools including `awk` and, for wrappers such as Bun and Node, `ps`. Polling returns status alongside the usual inventory. Screen text and process arguments stay on that host during detection. Opening a preview or terminal still requests its contents. Short turns, custom prompts, translated interfaces and unrecognized wrappers can produce missed or incorrect states. Existing pane events take priority, with one exception. If a matching agent reports idle while its footer still shows background work, MuxRoost waits for that work to clear before announcing a turn ending. Unrecognized screens fall back to tmux activity.
 
 **Settings → Agent status and setup** provides the optional helper and example hooks for Codex, Claude Code and OpenCode. Review and merge them on each agent host. A pane with an explicit event shows its state and source in preview. **Settings → Notifications** lets you choose input requests, errors and turn endings, plus a per-host cooldown. Waiting and errors are selected by default. Turn endings are optional and do not imply success. Turn off **Quiet mode** to receive notifications. Session mute suppresses alerts for that session. An error can interrupt a waiting cooldown. Turn endings have a separate cooldown and cover explicit done events or a transition from working, background, waiting or error to idle for the same agent. Each poll chooses at most one eligible notification per host. A suppressed error or input request cannot hide an eligible turn ending. Initial samples, the first poll after a connection failure and repeated idle samples stay silent.
 
 ### Mini and recovery
 
-Choose **Mini** in the toolbar to monitor all sessions. Unmuted waiting and error sessions appear first. Pinned sessions lead within each group. Scroll for more rows. The header counts unmuted waiting and error sessions. Drag the alert count to move Mini. Monitoring continues at a slower cadence and the session list does not forward terminal input. **Expand** or Escape returns to your workspace with surviving tabs. Clicking a Mini row opens its dashboard preview and clears filters. With Mini focused, press **Ctrl+1** through **Ctrl+9** to open the corresponding numbered session in a compact terminal inside Mini. **Ctrl+click** opens any row, including sessions beyond the first nine. Use Command on macOS. Existing terminal tabs are reused.
+Click the **alerts** count or **Notification history** in the sidebar or Settings → Notifications. The count shows current attention requests. History shows the newest 100 unmuted input requests, errors and turn endings observed since launch, even in quiet mode or when desktop notifications are disabled or cooling down. Linked panes contribute once per transition. **Open** returns to the original session if it is still connected. **Clear** removes all entries. History stays in memory and contains no terminal output or typed input.
+
+Choose **Mini** in the toolbar to monitor all sessions. Unmuted waiting and error sessions appear first under **Needs attention**, with their host names. Mini groups the remaining sessions by host. Pinned sessions lead within each group.
+
+Click a host heading with a chevron to collapse or expand its sessions. Mini remembers this choice until you quit MuxRoost. Alerts stay at the top even when the host is collapsed. Numbered shortcuts skip hidden rows. Each heading shows the connection state and counts grouped sessions separately from alerts. Hover for active counts or retry details. Disconnected hosts remain visible.
+
+Hover over the expand and pin icons to see their shortcuts. Scroll for more rows. The header counts unmuted waiting and error sessions. Drag the alert count to move Mini. Monitoring continues at a slower cadence and the session list does not forward terminal input. **Expand** or Escape returns to your workspace with surviving tabs. Clicking a Mini row opens its dashboard preview and clears filters. With Mini focused, press **Ctrl+1** through **Ctrl+9** to open the corresponding numbered session in a compact terminal inside Mini. **Ctrl+click** opens any row, including sessions beyond the first nine. Use Command on macOS. Existing terminal tabs are reused.
 
 The compact terminal keeps Mini’s pin and opacity settings. **Back** or **Ctrl+Shift+B** returns to the session list without detaching. **Expand** or **Ctrl+Shift+M** opens the same terminal in the full workspace. While typing in the compact terminal, Escape goes to the terminal application.
 
-Mini shows an orange starburst for Claude Code, a white terminal hexagon for Codex and a purple mark for nax. Green working and amber waiting badges pulse. Errors appear in red and idle sessions in gray. When no agent state is available, **watching** means the first sample arrived, **active** means tmux window activity changed in either of the last two poll intervals, and **quiet** means no recent change was detected. A silent job may still be running. Agent states such as **working** and **waiting** take priority. The active count includes **active**, **working** and **background** sessions.
+Mini shows an orange starburst for Claude Code, a white terminal hexagon for Codex, a blue square for OpenCode and a purple mark for nax. Green working and amber waiting badges pulse. Errors appear in red and idle sessions in gray. When no agent state is available, **watching** means the first sample arrived, **active** means tmux window activity changed in either of the last two poll intervals, and **quiet** means no recent change was detected. A silent job may still be running. Agent states such as **working** and **waiting** take priority. The active count includes **active**, **working** and **background** sessions.
 
 With MuxRoost focused, **Ctrl+Shift+M** toggles Mini and Expand, and **Ctrl+Shift+P** toggles Pin. On macOS use Command instead of Ctrl. **Settings → Pinned Mini opacity** adjusts the background from 60% to 100% (default 85%). Only pinned Mini uses transparency. Text stays opaque. Desktop compositor support varies.
 
@@ -113,15 +137,16 @@ If the window disappears after disconnecting a display, choose **Recover window*
 
 - Use a tab’s **×** to detach its embedded client. **Disconnect** stops monitoring a host and detaches its tabs. **Reconnect** refreshes inventory. Quitting ends monitoring and closes embedded clients. External terminals remain independent.
 - Under normal tmux persistence settings, local and SSH jobs continue after detach. Server shutdown, external termination or policies such as `destroy-unattached` can end sessions.
-- **+ Session** and **+ Window** create detached work. If creation is unconfirmed, refresh and check the inventory before trying again. MuxRoost never automatically repeats a creation request.
-- **Kill session** requires confirmation. Protection blocks this action only in MuxRoost. Automatic protection of new sessions starts off. If a protected creation is unconfirmed, verify the request has finished before resolving it on the host.
+- **+ Session** and **+ Window** create detached work. If the tmux server changes while the new-session form is open, MuxRoost closes the form. Check the host and reopen **+ Session**. If creation is unconfirmed, refresh and check the inventory before trying again. MuxRoost never automatically repeats a creation request.
+- Choose **••• → Rename session** from a session row or an expanded terminal. Use 1–128 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. The name must be unique on that tmux server. The new name is visible to other tmux clients. Open tabs, protections, stars and mutes stay with the same session.
+- **Kill session** requires confirmation. Protection blocks this action only in MuxRoost. Automatic protection of new sessions starts off. An unconfirmed protected creation blocks new sessions, new windows and session kills on that host. Verify the request has finished before choosing **Resolve**. Existing locks stay in place.
 - **Restore open tabs** starts on. Restored tabs are placeholders. Choose **Connect** for an offline host and **Open** once the original server and session match. Dismiss an unavailable record if the server restarted. Saved local profiles connect at startup, as does the default local host with saved tabs or locks. Automatic startup connection for saved SSH profiles starts off. Enable it in **Settings** if desired.
 
 ## Privacy and integrations
 
 Keep local app storage private. It can contain preferences, explicitly saved profiles, connection details and server and session identifiers. Only saved profiles and the default local host retain tab references and protection across launches. Locks can persist with tab restoration disabled. MuxRoost does not save terminal contents, typed input or credentials in these records. Avoid sharing private names, configuration and previews.
 
-No cloud account or auto-installed hook is required. [Optional agent adapters](integrations/README.md) report pane status. **Quiet mode** starts enabled and suppresses desktop notifications while preserving visible attention badges. Desktop alerts show the recognized agent and tmux session name, for example **Codex turn ended · mm**. These names may appear on your lock screen. Terminal contents and SSH connection details are excluded. Alerts use a per-host cooldown.
+No cloud account or auto-installed hook is required. [Optional agent adapters](integrations/README.md) report pane status. **Quiet mode** starts enabled and suppresses desktop notifications while preserving visible attention badges. Desktop alerts show the recognized agent, tmux session and host display name, for example **Codex turn ended · mm · Mac Mini**. Without a saved display name, alerts use **This computer** or a numbered label such as **Host 2**. These names may appear on your lock screen. Terminal contents and SSH connection details are excluded. Alerts use a per-host cooldown.
 
 ## Build and remove
 
@@ -134,4 +159,4 @@ cargo build --release --locked
 sh scripts/package.sh
 ```
 
-To uninstall, remove only the installed MuxRoost files. Linux paths are `~/.local/bin/muxroost`, `applications/muxroost.desktop` and `icons/hicolor/scalable/apps/muxroost.svg` under your data directory (default `~/.local/share` for the latter two). On macOS remove `~/Applications/MuxRoost.app`. Follow the integration guide to remove any hooks you added.
+To uninstall, remove only the installed MuxRoost files. Linux paths are `~/.local/bin/muxroost`, `applications/muxroost.desktop` and the icons `muxroost.svg`, `muxroost-busy.svg`, `muxroost-attention.svg` and `muxroost-agent-*.svg` in `icons/hicolor/scalable/apps/`. The launcher and icons are under your data directory (default `~/.local/share`). On macOS remove `~/Applications/MuxRoost.app`. Follow the integration guide to remove any hooks you added.

@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+ab_glyph = "0.2"
 eframe = { version = "0.31", default-features = false, features = ["persistence", "default_fonts", "glow", "x11", "wayland"] }
 portable-pty = "0.9"
 libc = "0.2"

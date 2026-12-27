@@ -5,6 +5,18 @@ use theme::{BG, CARD, DIM, EDGE, GOLD, MINT, RED};
 
 use sessions::{Key, Row};
 
+pub(crate) enum Dialog {
+    History,
+    Find(Key, crate::find::Find),
+    Rename {
+        key: Key,
+        epoch: u64,
+        original: String,
+        name: String,
+        focus: bool,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct Navigation {
     tabs: isize,
@@ -450,19 +462,28 @@ impl App {
     }
 
     fn submit_profile(&mut self, host: Host, save: bool, connect: bool) {
-        if save {
-            self.prefs.remember_host(&host);
-            self.prefs.set_display_name(&host, &self.form.display_name);
-            self.prefs.set_group(&host, self.form.group.trim().into());
-        }
         let current = self.servers.iter().position(|s| s.host == host);
-        if connect && !current.is_some_and(|id| self.servers[id].online()) {
+        let connecting = connect && !current.is_some_and(|id| self.servers[id].online());
+        let label = self.form.display_name.clone();
+        let group = self.form.group.trim().to_owned();
+        if connecting {
             self.text.clear();
-            self.add(host, false);
+            // add checks for busy hosts and attached clients before committing
+            // any replacement. Leave the editor intact if a check fails.
+            if !self.add(host.clone(), save) {
+                return;
+            }
         } else {
             self.home(current);
             self.form = Form::default();
             if save {
+                self.prefs.remember_host(&host);
+            }
+        }
+        if save {
+            self.prefs.set_display_name(&host, &label);
+            self.prefs.set_group(&host, group);
+            if !connecting {
                 self.text = format!("Saved {}", self.prefs.host_label(&host));
             }
         }
@@ -559,6 +580,10 @@ impl App {
             self.saved_list(ui);
         }
         ui.separator();
+        if ui.button("Notification history").clicked() {
+            self.dialog = Some(Dialog::History);
+            self.host_drawer = false;
+        }
         ui.checkbox(&mut self.prefs.quiet, "Quiet mode");
         if ui.button("Settings").clicked() {
             self.workspace.dashboard();
@@ -680,7 +705,10 @@ impl App {
             }
         });
         ui.add_space(5.);
-        ui.colored_label(DIM,"SSH uses your system configuration. Verify the host in a terminal first. No passwords are saved.");
+        if !self.form.local {
+            ui.colored_label(DIM, "Verify the host in an SSH terminal first. Background monitoring needs a login that works without prompts.");
+        }
+        ui.weak("Save host stores this profile without connecting. Connect once leaves saved profiles unchanged.");
         if self.servers.is_empty() && !self.prefs.saved.is_empty() {
             ui.separator();
             self.saved_list(ui);
@@ -807,16 +835,17 @@ impl App {
                 .text("Pinned Mini opacity"),
         );
         ui.collapsing("Notifications", |ui| {
+            if ui.button("Notification history").clicked() {self.dialog=Some(Dialog::History);}
             let policy = &mut self.prefs.notifications;
             ui.checkbox(&mut policy.waiting, "Waiting for input");
             ui.checkbox(&mut policy.errors, "Agent errors");
             ui.checkbox(&mut policy.finished, "Turn ended (idle or done)");
             ui.add(egui::Slider::new(&mut policy.cooldown,1..=300).suffix(" s").text("Per-host cooldown"));
-            ui.weak("Desktop alerts show the agent and session name, which may appear on your lock screen.");
+            ui.weak("Desktop alerts can show the agent, session and host display name on your lock screen.");
             ui.weak("Turn endings have a separate cooldown. Errors can interrupt the waiting cooldown. Quiet mode and session mute take priority.");
         });
         ui.collapsing("Agent status and setup", |ui| {
-            ui.label("Codex, Claude Code and nax are detected automatically from visible tmux prompts. Estimates can be wrong. Explicit events take priority.");
+            ui.label("Codex, Claude Code, nax and OpenCode are detected automatically from visible tmux prompts. Estimates can be wrong. Visible background work can extend an idle event.");
             ui.weak("Optional hooks — review these examples on the tmux host before merging.");
             ui.weak("1. Save the helper as ~/.config/muxroost/v1/status.py on the agent host. Requires Python 3 and tmux.");
             if ui.button("Copy status.py").clicked() {
@@ -852,9 +881,7 @@ impl App {
             "Reconnect saved SSH profiles on startup",
         );
         ui.colored_label(DIM, "Only saved profiles and the default local host retain tabs and protection. Locks survive with tab restore off. No terminal contents or input are saved.");
-        ui.weak(
-            "Startup configuration always connects. Restored terminals wait for you to open them.",
-        );
+        ui.weak("Saved local hosts and hosts in a valid launch file connect automatically. Restored tabs wait for you to open them.");
         ui.checkbox(
             &mut self.prefs.protect_new,
             "Protect new sessions from being killed in MuxRoost",
@@ -862,16 +889,32 @@ impl App {
         ui.add(
             egui::Slider::new(&mut self.prefs.interval, 2..=30).text("Refresh interval (seconds)"),
         );
+        ui.weak("Mini and minimized windows refresh at most once every 10 seconds.");
         ui.add(
             egui::Slider::new(&mut self.prefs.font_size, 11.0..=24.0).text("Terminal text size"),
         );
         if cfg!(target_os = "linux") {
+            if let Some(term) = &self.launch_terminal {
+                ui.label(format!("External terminal for this launch · {term}"));
+                if ui.button("Use saved terminal instead").clicked() {
+                    self.launch_terminal = None;
+                }
+            }
             field(
                 ui,
-                "External terminal",
+                "Saved external terminal",
                 &mut self.prefs.terminal,
                 "Executable supporting -e",
             );
+            if self.prefs.terminal.trim().is_empty() {
+                ui.colored_label(
+                    GOLD,
+                    "Enter an executable name or path before opening an external terminal.",
+                );
+            }
+            if ui.button("Reset external terminal").clicked() {
+                self.prefs.terminal = connect::default_terminal();
+            }
         }
         ui.separator();
         ui.heading("Saved profiles");
@@ -924,6 +967,10 @@ impl App {
         pane: &Pane,
         ctx: &egui::Context,
     ) -> Option<Key> {
+        if !self.can_preview(id, pane) {
+            self.text = "The session changed or disconnected. Refresh before opening it.".into();
+            return None;
+        }
         let key = Key::of(id, pane);
         if !self.tabs.get_mut(&key).is_some_and(Tab::live) {
             let Some(tab) = Tab::open(
@@ -943,7 +990,6 @@ impl App {
 
     fn attach_tab(&mut self, id: usize, pane: &Pane, ctx: &egui::Context, split: bool) {
         let Some(key) = self.ensure_terminal(id, pane, ctx) else {
-            self.workspace.dashboard();
             return;
         };
         if split {
@@ -955,9 +1001,20 @@ impl App {
         self.host_drawer = false;
     }
 
-    fn terminal_chooser(&mut self, ui: &mut Ui, split: bool) {
+    fn terminal_chooser(&mut self, ui: &mut Ui, split: bool, compact: bool) {
         let menu = ui.menu_button(if split { "Split" } else { "+" }, |ui| {
             ui.set_max_width(280.);
+            if compact {
+                self.terminal_chooser(ui, true, false);
+                if let Some(primary) = self.workspace.primary {
+                    if self.workspace.secondary.is_some() && ui.button("Single pane").clicked() {
+                        self.workspace.open(primary);
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                ui.weak("Open terminal");
+            }
             ScrollArea::vertical().max_height(240.).show(ui, |ui| {
                 let mut selected = None;
                 let mut empty = true;
@@ -1002,24 +1059,36 @@ impl App {
 
     fn tab_strip(&mut self, ui: &mut Ui, wide: bool) {
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(
-                    self.workspace.primary.is_none() && !self.settings,
-                    "Dashboard",
-                )
-                .clicked()
-            {
+            let dashboard = if self.workspace.primary.is_some() {
+                theme::tool_button(ui, theme::ToolIcon::Dashboard, "Dashboard", true)
+            } else {
+                ui.selectable_label(!self.settings, "Dashboard")
+            };
+            if dashboard.clicked() {
                 self.workspace.dashboard();
                 self.settings = false;
                 self.host_drawer = false;
             }
             if wide && self.workspace.primary.is_some() {
-                ui.toggle_value(&mut self.expanded, "Expand workspace");
+                let label = if self.expanded {
+                    "Show sidebar"
+                } else {
+                    "Expand workspace"
+                };
+                if theme::tool_button(ui, theme::ToolIcon::Sidebar(self.expanded), label, true)
+                    .clicked()
+                {
+                    self.expanded = !self.expanded;
+                }
             }
-            self.terminal_chooser(ui, false);
-            if let Some(primary) = self.workspace.primary {
-                self.terminal_chooser(ui, true);
-                if self.workspace.secondary.is_some() && ui.button("Single pane").clicked() {
+            let compact = self.workspace.primary.is_some() && ui.available_width() < 200.;
+            self.terminal_chooser(ui, false, compact);
+            if let Some(primary) = self.workspace.primary.filter(|_| !compact) {
+                self.terminal_chooser(ui, true, false);
+                if self.workspace.secondary.is_some()
+                    && theme::tool_button(ui, theme::ToolIcon::Single, "Single pane", true)
+                        .clicked()
+                {
                     self.workspace.open(primary);
                 }
             }
@@ -1031,6 +1100,7 @@ impl App {
             let reveal = self.workspace.focus != self.visible_tab;
             self.visible_tab = self.workspace.focus;
             ScrollArea::horizontal()
+                .min_scrolled_width(12.)
                 .id_salt("terminal-tabs")
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1216,7 +1286,8 @@ impl App {
                 && terminal::external(
                     &self.servers[id].host,
                     pane,
-                    &self.prefs.terminal,
+                    self.prefs
+                        .terminal_executable(self.launch_terminal.as_deref()),
                     self.handoff_errors.0.clone(),
                 )
                 .is_err()
@@ -1281,6 +1352,22 @@ impl App {
             let can_kill = self.kill_target(Some(key)).is_some();
             if let Some(pane) = self.live_pane(key).cloned() {
                 let s = &mut self.servers[id];
+                if ui
+                    .add_enabled(
+                        !s.busy && s.creation.is_none(),
+                        egui::Button::new("Rename session…"),
+                    )
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::Rename {
+                        key,
+                        epoch: s.epoch,
+                        original: pane.title.clone(),
+                        name: pane.title.clone(),
+                        focus: true,
+                    });
+                    ui.close_menu();
+                }
                 let muted = s.muted.contains(&key.session);
                 if ui.button(if muted { "Unmute" } else { "Mute" }).clicked() {
                     toggle(&mut s.muted, key.session);
@@ -1312,7 +1399,10 @@ impl App {
                     ui.close_menu();
                 }
                 if ui
-                    .add_enabled(!s.busy, egui::Button::new("+ Window"))
+                    .add_enabled(
+                        !s.busy && s.creation.is_none(),
+                        egui::Button::new("+ Window"),
+                    )
                     .clicked()
                 {
                     self.start(id, Task::Create(Some(pane)), ui.ctx());
@@ -1625,14 +1715,14 @@ impl App {
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let cancel = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
                         let name=self.name.trim();
-                        let ok=name.is_empty()||(remote::valid(name)&&!name.contains('.'));
+                        let ok=name.is_empty()||(remote::session_name(name));
                         let ready = ok && !s.busy && s.online() && s.creation.is_none() && self.create == Some(id);
                         if ui.add_enabled(ready,primary("Create")).clicked() || (enter && ready && !cancel){
                             task=Some((id,if name.is_empty(){Task::Create(None)}else{Task::NewSession(name.into())}));
                             self.create=None;
                         }
                         if ui.button("Cancel").clicked() || cancel {self.create=None;}
-                        if !ok{ui.colored_label(RED,"Use letters, digits, underscores or hyphens.");}
+                        if !ok{ui.colored_label(RED,"Start with a letter or digit. Use up to 128 ASCII letters, digits, underscores or hyphens.");}
                     });
                 }
                 if !s.details.is_empty()||s.paused{
@@ -1677,6 +1767,7 @@ impl App {
         suppress_input: bool,
     ) {
         // Resolve both menus before routing any keyboard or paste events.
+        let mut panes = Vec::with_capacity(2);
         for (key, rect) in layout.panes() {
             let bounds = rect.shrink(4.);
             let mut header = ui.new_child(
@@ -1685,22 +1776,32 @@ impl App {
                     .max_rect(bounds),
             );
             header.set_clip_rect(ui.clip_rect().intersect(bounds));
-            header.horizontal(|ui| {
+            theme::toolbar_spacing(&mut header);
+            let bar = header.horizontal(|ui| {
                 self.session_actions(ui, key);
-                if self.protected(key) {
-                    ui.colored_label(GOLD, "🔒 Protected");
-                }
-                if let Some(tab) = self.tabs.get(&key) {
-                    ui.add(egui::Label::new(&tab.name).truncate());
-                }
+                let protected = self.protected(key);
+                let tab = self.tabs.get_mut(&key)?;
+                let title = if protected {
+                    format!("🔒 Protected · {}", tab.name)
+                } else {
+                    tab.name.clone()
+                };
+                Some(tab.controls(ui, &title))
             });
+            if let Some(actions) = bar.inner {
+                if actions.find {
+                    self.open_find(key, ui.ctx());
+                }
+                panes.push((key, rect, bar.response.rect.bottom() + 3., actions));
+            }
         }
         if self.workspace.primary != Some(layout.primary)
             || self.workspace.secondary != layout.secondary
         {
             return;
         }
-        let overlay = overlay || self.chooser_open || self.confirmation.is_some();
+        let overlay =
+            overlay || self.chooser_open || (self.confirmation.is_some() || self.dialog.is_some());
         let owns_focus = terminal_focus(ui, layout.area, overlay);
         let suppress_input = suppress_input || !owns_focus;
         let target = ui.input(|input| {
@@ -1712,7 +1813,7 @@ impl App {
                 &input.events,
             )
         });
-        for (key, rect) in layout.panes() {
+        for (key, rect, top, actions) in panes {
             let Some(tab) = self.tabs.get_mut(&key) else {
                 continue;
             };
@@ -1730,13 +1831,19 @@ impl App {
                 );
             }
             let mut bounds = rect.shrink(4.);
-            bounds.min.y += 42.;
+            bounds.min.y = top;
             if !bounds.is_positive() {
                 continue;
             }
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(bounds));
             child.set_clip_rect(ui.clip_rect().intersect(bounds));
-            tab.show(&mut child, target == Some(key), self.prefs.font_size, 1.);
+            tab.show_body(
+                &mut child,
+                target == Some(key),
+                self.prefs.font_size,
+                1.,
+                actions,
+            );
         }
     }
 
@@ -1760,7 +1867,7 @@ impl App {
         self.navigation = Navigation::default();
         if !input.focused
             || self.mini.is_some()
-            || self.confirmation.is_some()
+            || (self.confirmation.is_some() || self.dialog.is_some())
             || self.host_drawer
             || self.chooser_open
             || ctx.memory(|m| m.any_popup_open())
@@ -1846,7 +1953,7 @@ impl App {
             self.cycle_terminal(ctx, offset);
             return;
         }
-        if self.confirmation.is_some()
+        if (self.confirmation.is_some() || self.dialog.is_some())
             || self.host_drawer
             || self.chooser_open
             || ctx.memory(|m| m.any_popup_open())
@@ -1862,6 +1969,7 @@ impl App {
             None => self.workspace.focus,
         };
         let mut close = false;
+        let mut find = false;
 
         ctx.input_mut(|i| {
             if !i.focused {
@@ -1878,7 +1986,12 @@ impl App {
                 else {
                     return true;
                 };
-                if *key == new_key
+                if current.is_some()
+                    && *key == egui::Key::F
+                    && modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)
+                {
+                    find |= !repeat;
+                } else if *key == new_key
                     && modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)
                 {
                     new_session |= !repeat;
@@ -1893,7 +2006,11 @@ impl App {
                 false
             });
         });
-        if new_session {
+        if find {
+            if let Some(key) = current {
+                self.open_find(key, ctx);
+            }
+        } else if new_session {
             if self.mini.is_some() {
                 self.resize(ctx);
             }
@@ -1931,18 +2048,190 @@ impl App {
         }
     }
 
+    pub(crate) fn open_find(&mut self, key: Key, ctx: &egui::Context) {
+        if let Some(tab) = self.tabs.get(&key) {
+            self.dialog = Some(Dialog::Find(key, tab.find(ctx)));
+        }
+    }
+
+    fn history_target(&self, entry: &alerts::Entry) -> Option<&Pane> {
+        let s = self.servers.get(entry.key.host)?;
+        if s.epoch != entry.epoch || !s.online() || s.paused {
+            return None;
+        }
+        self.live_pane(entry.key)
+    }
+
+    fn notification_history(&mut self, ui: &mut Ui) -> bool {
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Notification history");
+            if ui
+                .add_enabled(!self.notifications.is_empty(), egui::Button::new("Clear"))
+                .clicked()
+            {
+                self.notifications.clear();
+            }
+            close = ui.button("Close").clicked();
+        });
+        ui.weak("Last 100 unmuted events since launch, including quiet mode. Desktop alert filters do not hide history.");
+        if self.notifications.is_empty() {
+            ui.label("No agent events yet.");
+        }
+        let mut open = None;
+        ScrollArea::vertical()
+            .max_height(ui.ctx().screen_rect().height() * 0.56)
+            .show(ui, |ui| {
+                for entry in &self.notifications {
+                    let key = entry.key;
+                    let pane = self.history_target(entry);
+                    ui.separator();
+                    ui.push_id((key, entry.at), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(pane.is_some(), egui::Button::new("Open"))
+                                .on_disabled_hover_text(
+                                    "The original session is no longer connected",
+                                )
+                                .clicked()
+                            {
+                                open = pane.map(|p| (key.host, p.clone()));
+                            }
+                            ui.vertical(|ui| {
+                                ui.add(egui::Label::new(&entry.message).truncate())
+                                    .on_hover_text(&entry.message);
+                                ui.weak(format!(
+                                    "{} · {}",
+                                    self.prefs.host_label(&self.servers[key.host].host),
+                                    age(ui.ctx(), entry.at)
+                                ));
+                            });
+                        })
+                    });
+                }
+            });
+        if let Some((id, pane)) = open {
+            self.open_tab(id, &pane, ui.ctx());
+            close = true;
+        }
+        close
+    }
+
+    fn rename_dialog(
+        &mut self,
+        ui: &mut Ui,
+        key: Key,
+        epoch: u64,
+        original: &str,
+        name: &mut String,
+        focus: &mut bool,
+    ) -> bool {
+        ui.heading("Rename session");
+        let server = &self.servers[key.host];
+        let Some(pane) = self
+            .live_pane(key)
+            .filter(|p| server.epoch == epoch && p.title == original)
+            .cloned()
+        else {
+            self.text = "Rename cancelled. The original session is no longer available.".into();
+            return true;
+        };
+        ui.add(
+            egui::Label::new(format!(
+                "{} · ${} · {}",
+                server.host.label(),
+                key.session,
+                original
+            ))
+            .truncate(),
+        );
+        let field = ui.text_edit_singleline(name);
+        let enter = !*focus && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if std::mem::take(focus) {
+            field.request_focus();
+        }
+        let target = name.trim();
+        if !remote::session_name(target) {
+            ui.colored_label(GOLD, "Start with a letter or digit. Use up to 128 ASCII letters, digits, underscores or hyphens.");
+        } else if target != original && server.panes.iter().any(|p| p.title == target) {
+            ui.colored_label(GOLD, "That session name is already in use.");
+        }
+        let ready = server.can_rename(&pane, target);
+        let (cancel, submit) = ui
+            .horizontal(|ui| {
+                (
+                    ui.button("Cancel").clicked(),
+                    ui.add_enabled(ready, primary("Rename")).clicked(),
+                )
+            })
+            .inner;
+        if cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return true;
+        }
+        if ready && (submit || enter) {
+            self.start(key.host, Task::Rename(pane, target.to_owned()), ui.ctx());
+            return true;
+        }
+        false
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let id = match &dialog {
+            Dialog::Find(key, _) => egui::Id::new(("find-terminal", key)),
+            Dialog::Rename { key, .. } => egui::Id::new(("rename-session", key)),
+            Dialog::History => egui::Id::new("notification-history"),
+        };
+        let response = egui::Modal::new(id).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 48.).clamp(180., 720.));
+            match &mut dialog {
+                Dialog::History => self.notification_history(ui),
+                Dialog::Rename {
+                    key,
+                    epoch,
+                    original,
+                    name,
+                    focus,
+                } => self.rename_dialog(ui, *key, *epoch, original, name, focus),
+                Dialog::Find(key, find) => {
+                    let Some(tab) = self.tabs.get(key) else {
+                        return true;
+                    };
+                    ui.add(
+                        egui::Label::new(Text::new(format!("Find · {}", tab.name)).strong())
+                            .truncate(),
+                    );
+                    find.show(ui)
+                }
+            }
+        });
+        if !response.inner
+            && !response.should_close()
+            && !ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.dialog = Some(dialog);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
     pub fn render(&mut self, ctx: &egui::Context) {
-        self.window_shortcuts(ctx);
+        if self.dialog.is_none() {
+            self.window_shortcuts(ctx);
+        }
         let before = self.workspace.focus;
         self.workspace_shortcuts(ctx);
         if self.mini.is_some() {
             self.mini_view(ctx);
+            self.show_dialog(ctx);
             return;
         }
         self.fit_dashboard_after_display_change(ctx);
         let previous = self.terminal_layout.take();
         let opening = self.confirmation.is_none();
-        let overlay_before = self.confirmation.is_some()
+        let overlay_before = (self.confirmation.is_some() || self.dialog.is_some())
             || self.host_drawer
             || self.chooser_open
             || ctx.memory(|m| m.any_popup_open());
@@ -1968,51 +2257,125 @@ impl App {
             .map(|(id, s)| attention(id, s))
             .sum();
         let changes: usize = self.servers.iter().map(|s| s.changes.len()).sum();
-        egui::TopBottomPanel::top("toolbar")
-            .frame(Frame::new().fill(CARD).inner_margin(10))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if sidebar.is_none()
-                        && theme::icon_button(ui, theme::Icon::Hosts, "Hosts").clicked()
-                    {
-                        self.host_drawer = !self.host_drawer;
-                    }
-                    theme::mark(ui);
-                    ui.label(Text::new("MuxRoost").size(17.).strong().color(MINT));
-                    ui.label(format!("{total} panes"));
-                    ui.colored_label(
-                        if needs > 0 { GOLD } else { DIM },
-                        format!("{needs} alerts"),
-                    );
-                    ui.label(format!("{changes} changed"));
-                    if theme::icon_button(ui, theme::Icon::Mini, "Mini")
-                        .on_hover_text(self.shortcut(0))
-                        .clicked()
-                    {
-                        self.resize(ctx);
-                    }
-                    self.pin_window(ui);
-                    if ui.button("Settings").clicked() {
-                        self.workspace.dashboard();
-                        self.settings = !self.settings;
-                        self.host_drawer = false;
-                    }
-                    if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
-                        ctx.send_viewport_cmd(Win::Minimized(true));
-                    }
-                    ui.label(
-                        Text::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .small()
-                            .color(DIM),
-                    );
+        let in_terminal = self.workspace.primary.is_some();
+        if in_terminal {
+            egui::TopBottomPanel::top("terminal-tools")
+                .frame(Frame::new().fill(CARD).inner_margin(4))
+                .show(ctx, |ui| {
+                    theme::toolbar_spacing(ui);
+                    ui.horizontal(|ui| {
+                        if sidebar.is_none()
+                            && theme::icon_button(ui, theme::Icon::Hosts, "Hosts").clicked()
+                        {
+                            self.host_drawer = !self.host_drawer;
+                        }
+                        let width = ui.available_width();
+                        let wide = width >= 660.;
+                        let info = format!(
+                            "MuxRoost v{} · {total} panes · {needs} alerts · {changes} changed",
+                            env!("CARGO_PKG_VERSION")
+                        );
+                        if wide
+                            && ui
+                                .button(Text::new(format!("{needs} alerts")).color(if needs > 0 {
+                                    GOLD
+                                } else {
+                                    DIM
+                                }))
+                                .on_hover_text(format!("Notification history\n{info}"))
+                                .clicked()
+                        {
+                            self.dialog = Some(Dialog::History);
+                        }
+                        // Reserve the right edge before the tab scroller measures long titles.
+                        let tabs_width = (ui.available_width()
+                            - 4. * (28. + ui.spacing().item_spacing.x))
+                            .max(1.);
+                        ui.allocate_ui(vec2(tabs_width, 28.), |ui| {
+                            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                            self.tab_strip(ui, sidebar.is_some());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
+                                ctx.send_viewport_cmd(Win::Minimized(true));
+                            }
+                            if theme::tool_button(ui, theme::ToolIcon::Settings, "Settings", true)
+                                .clicked()
+                            {
+                                self.workspace.dashboard();
+                                self.settings = true;
+                                self.host_drawer = false;
+                            }
+                            self.pin_tool(ui);
+                            if theme::icon_button(
+                                ui,
+                                theme::Icon::Mini,
+                                &format!("Mini · {}\n{info}", self.shortcut(0)),
+                            )
+                            .clicked()
+                            {
+                                self.resize(ctx);
+                            }
+                        });
+                    });
                 });
+            if self.mini.is_some() {
+                return;
+            }
+        } else {
+            egui::TopBottomPanel::top("toolbar")
+                .frame(Frame::new().fill(CARD).inner_margin(10))
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if sidebar.is_none()
+                            && theme::icon_button(ui, theme::Icon::Hosts, "Hosts").clicked()
+                        {
+                            self.host_drawer = !self.host_drawer;
+                        }
+                        theme::mark(ui);
+                        ui.label(Text::new("MuxRoost").size(17.).strong().color(MINT));
+                        ui.label(format!("{total} panes"));
+                        if ui
+                            .button(Text::new(format!("{needs} alerts")).color(if needs > 0 {
+                                GOLD
+                            } else {
+                                DIM
+                            }))
+                            .on_hover_text("Notification history")
+                            .clicked()
+                        {
+                            self.dialog = Some(Dialog::History);
+                        }
+                        ui.label(format!("{changes} changed"));
+                        if theme::icon_button(ui, theme::Icon::Mini, "Mini")
+                            .on_hover_text(self.shortcut(0))
+                            .clicked()
+                        {
+                            self.resize(ctx);
+                        }
+                        self.pin_window(ui);
+                        if ui.button("Settings").clicked() {
+                            self.workspace.dashboard();
+                            self.settings = !self.settings;
+                            self.host_drawer = false;
+                        }
+                        if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
+                            ctx.send_viewport_cmd(Win::Minimized(true));
+                        }
+                        ui.label(
+                            Text::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .small()
+                                .color(DIM),
+                        );
+                    });
+                });
+            if self.mini.is_some() {
+                return;
+            }
+            egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+                self.tab_strip(ui, sidebar.is_some());
             });
-        if self.mini.is_some() {
-            return;
         }
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
-            self.tab_strip(ui, sidebar.is_some());
-        });
         if let Some(width) = sidebar.filter(|_| self.workspace.primary.is_none() || !self.expanded)
         {
             egui::SidePanel::left("hosts")
@@ -2029,10 +2392,14 @@ impl App {
                 });
         }
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(14))
+            .frame(
+                Frame::new()
+                    .fill(BG)
+                    .inner_margin(if in_terminal { 2 } else { 14 }),
+            )
             .show(ctx, |ui| {
                 if let Some(key) = self.workspace.primary {
-                    if self.text.starts_with("Kill ") {
+                    if self.text.starts_with("Kill ") || self.text.starts_with("Rename ") {
                         ui.horizontal_wrapped(|ui| {
                             ui.colored_label(GOLD, &self.text);
                             if ui.button("Dismiss").clicked() {
@@ -2048,7 +2415,7 @@ impl App {
                     };
                     self.terminal_layout = Some(layout);
                     let overlay = overlay_before
-                        || self.confirmation.is_some()
+                        || (self.confirmation.is_some() || self.dialog.is_some())
                         || self.host_drawer
                         || self.chooser_open
                         || ctx.memory(|m| m.any_popup_open());
@@ -2089,6 +2456,7 @@ impl App {
             self.host_drawer &= open;
         }
         self.confirm_kill(ctx, opening);
+        self.show_dialog(ctx);
         if self.workspace.primary.is_some() {
             self.watch = None;
         }
@@ -2098,6 +2466,67 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_save_and_connect_preserves_profile_and_restored_tabs() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let original = fixture_host();
+        app.add(original.clone(), true);
+        let pane = fixture_pane();
+        inventory(&mut app, vec![pane.clone()]);
+        let key = Key::of(0, &pane);
+        app.workspace.open(key);
+        app.tabs.insert(key, Tab::test_client(ctx));
+        app.prefs.tabs.push(app.reference(key));
+        app.prefs.set_display_name(&original, "Original");
+        app.edit_profile(&original);
+        app.form.path = "/opt/new/tmux".into();
+        app.form.display_name = "Changed".into();
+        app.form.group = "Build".into();
+        let edited = app.form.host().unwrap();
+        app.submit_profile(edited.clone(), true, true);
+        assert!(app.text.contains("Detach"));
+        assert!(app.prefs.saved == [original.clone()]);
+        assert_eq!(app.prefs.host_label(&original), "Original");
+        assert!(app.prefs.tabs == [app.reference(key)]);
+        assert!(app.form.host().unwrap() == edited);
+        app.detach(key);
+        app.submit_profile(edited.clone(), true, true);
+        assert!(app.prefs.saved == [edited.clone()]);
+        assert_eq!(app.prefs.host_label(&edited), "Changed");
+        assert_eq!(app.prefs.group(&edited), "Build");
+    }
+
+    #[test]
+    fn transient_inputs_never_enter_a_preferences_snapshot() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), false);
+        let mut pane = fixture_pane();
+        pane.title = "private-session".into();
+        pane.command = "private-command".into();
+        pane.event = "working:codex-auto".into();
+        inventory(&mut app, vec![pane.clone()]);
+        pane.event = "waiting:codex-auto".into();
+        inventory(&mut app, vec![pane.clone()]);
+        assert!(!app.notifications.is_empty());
+        app.watch(0, pane);
+        app.watch.as_mut().unwrap().snapshot = "private-output".into();
+        app.prefs.terminal = "saved-terminal".into();
+        app.launch_terminal = Some("/private-terminal".into());
+        assert_eq!(
+            app.prefs
+                .terminal_executable(app.launch_terminal.as_deref()),
+            "/private-terminal"
+        );
+        assert_eq!(app.snapshot().terminal, "saved-terminal");
+        app.form.alias = "private-form".into();
+        app.filter = "private-query".into();
+        app.servers[0].details = "private-details".into();
+        let saved = toml::to_string(&app.snapshot()).unwrap();
+        assert!(!saved.contains("private-"));
+        assert!(!saved.contains("fixture.invalid"));
+    }
 
     #[test]
     fn profile_display_names_are_local_and_do_not_change_ssh_identity() {
@@ -2241,6 +2670,60 @@ mod tests {
         assert!(!app.servers[0].paused);
     }
 
+    #[test]
+    fn compact_tools_preserve_expanded_and_split_terminal_rows() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.prefs.font_size = 14.;
+        app.adding = false;
+        app.expanded = true;
+        let mut server = Server::new(fixture_host());
+        let first = fixture_pane();
+        let second = Pane {
+            session: 5,
+            ..fixture_pane()
+        };
+        let a = Key::of(0, &first);
+        let b = Key::of(0, &second);
+        server.receive(vec![first, second], true);
+        app.servers.push(server);
+        for (key, name) in [(a, "mr"), (b, "build")] {
+            let mut tab = Tab::test_client(ctx.clone());
+            tab.name = name.into();
+            app.tabs.insert(key, tab);
+        }
+        app.workspace.open(a);
+        for (width, split) in [
+            (1024., false),
+            (1024., true),
+            (640., true),
+            (380., true),
+            (300., true),
+        ] {
+            if split {
+                app.workspace.split(b);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(width, 600.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+            let grid = app.tabs[&a].grid_size();
+            let min_rows = if width <= 720. { 14 } else { 31 };
+            assert!(
+                grid.1 >= min_rows,
+                "toolbar wrapped at {width} points: {grid:?}"
+            );
+            if split {
+                assert_eq!(grid, app.tabs[&b].grid_size());
+            }
+        }
+    }
+
     fn fixture_host() -> Host {
         Host {
             alias: "fixture.invalid".into(),
@@ -2277,6 +2760,196 @@ mod tests {
             })
             .unwrap();
         app.sync(&egui::Context::default());
+    }
+
+    #[test]
+    fn creation_form_is_bound_to_the_observed_server() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), false);
+        let pane = fixture_pane();
+        inventory(&mut app, vec![pane.clone()]);
+        app.create = Some(0);
+        app.name = "build".into();
+        inventory(
+            &mut app,
+            vec![Pane {
+                session: 7,
+                ..pane.clone()
+            }],
+        );
+        assert_eq!(app.create, Some(0));
+        assert_eq!(app.name, "build");
+        inventory(
+            &mut app,
+            vec![Pane {
+                started: pane.started + 1,
+                ..pane.clone()
+            }],
+        );
+        assert!(app.create.is_none());
+        assert!(app.name.is_empty());
+        app.create = Some(0);
+        app.tx
+            .send(Reply {
+                id: 0,
+                generation: app.servers[0].generation,
+                rows: Err("No server".into()),
+                created: None,
+                message: None,
+            })
+            .unwrap();
+        app.sync(&egui::Context::default());
+        assert!(app.create.is_none());
+        app.create = Some(0);
+        inventory(&mut app, vec![pane]);
+        assert!(app.create.is_none());
+        assert!(app.servers[0].pending.is_none());
+    }
+
+    #[test]
+    fn forgetting_a_connecting_profile_keeps_its_runtime_lock() {
+        let host = fixture_host();
+        let pane = fixture_pane();
+        let key = Key::of(0, &pane);
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(host.clone(), true);
+        app.prefs.locks.push(app.reference(key));
+        assert!(app.protected(key));
+        app.forget(&host);
+        inventory(&mut app, vec![pane]);
+        assert!(app.kill_target(Some(key)).is_none());
+        assert!(app.protected(key));
+        app.prefs.remember(&host);
+        assert!(app.snapshot().locks.is_empty());
+    }
+
+    #[test]
+    fn pending_protection_blocks_window_dispatch() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let ctx = egui::Context::default();
+        app.add(
+            Host {
+                alias: ":local".into(),
+                tmux_path: Some("/missing-muxroost-test/tmux".into()),
+                ..fixture_host()
+            },
+            false,
+        );
+        let pane = fixture_pane();
+        inventory(&mut app, vec![pane.clone()]);
+        app.servers[0].creation = Some(crate::ProtectedCreation {
+            before: Default::default(),
+            returned: None,
+        });
+        let generation = app.servers[0].generation;
+        app.start(0, Task::Create(Some(pane)), &ctx);
+        assert_eq!(app.servers[0].generation, generation);
+        assert!(app.servers[0].pending.is_none());
+    }
+
+    #[test]
+    fn stale_attach_cannot_activate_an_old_client_or_replace_focus() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let ctx = egui::Context::default();
+        app.add(fixture_host(), false);
+        let pane = fixture_pane();
+        let old = Key::of(0, &pane);
+        let replacement = Pane {
+            started: pane.started + 1,
+            ..pane.clone()
+        };
+        let current = Key::of(0, &replacement);
+        inventory(&mut app, vec![replacement]);
+        for key in [old, current] {
+            app.tabs.insert(key, Tab::test_client(ctx.clone()));
+            app.workspace.open(key);
+        }
+        app.open_tab(0, &pane, &ctx);
+        assert_eq!(app.workspace.focus, Some(current));
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.kill_target(Some(old)).is_none());
+    }
+
+    #[test]
+    fn pending_kill_is_cancelled_if_target_becomes_ineligible() {
+        for case in [
+            "protected",
+            "restart",
+            "reconnect",
+            "disconnected",
+            "unconfirmed",
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = App::empty(Preferences::default(), vec![], String::new());
+            app.add(fixture_host(), false);
+            let pane = fixture_pane();
+            let key = Key::of(0, &pane);
+            inventory(&mut app, vec![pane.clone()]);
+            assert!(app.kill_target(Some(key)).is_some());
+            app.confirmation = Some(lifecycle::Confirmation {
+                key,
+                epoch: app.servers[0].epoch,
+            });
+            match case {
+                "protected" => {
+                    app.workspace.protected.insert(key);
+                }
+                "restart" => inventory(
+                    &mut app,
+                    vec![Pane {
+                        started: pane.started + 1,
+                        ..pane
+                    }],
+                ),
+                "reconnect" => {
+                    app.disconnect(0);
+                    inventory(&mut app, vec![pane]);
+                }
+                "disconnected" => app.disconnect(0),
+                "unconfirmed" => {
+                    app.servers[0].creation = Some(ProtectedCreation {
+                        before: HashSet::from([key]),
+                        returned: None,
+                    })
+                }
+                _ => unreachable!(),
+            }
+            let generation = app.servers[0].generation;
+            let _ = ctx.run(Default::default(), |ctx| app.confirm_kill(ctx, false));
+            assert!(app.confirmation.is_none(), "{case}");
+            assert_eq!(app.servers[0].generation, generation);
+            assert!(app.servers[0].pending.is_none());
+        }
+    }
+
+    #[test]
+    fn mini_disconnect_returns_to_list_and_drops_only_that_hosts_tabs() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let ctx = egui::Context::default();
+        app.add(fixture_host(), true);
+        app.add(
+            Host {
+                alias: "other.invalid".into(),
+                ..fixture_host()
+            },
+            true,
+        );
+        let pane = fixture_pane();
+        for id in 0..2 {
+            let key = Key::of(id, &pane);
+            app.servers[id].receive(vec![pane.clone()], true);
+            app.tabs.insert(key, Tab::test_client(ctx.clone()));
+            app.workspace.open(key);
+        }
+        app.resize(&ctx);
+        app.open_compact(Key::of(0, &pane), &pane, &ctx);
+        assert_eq!(app.mini.as_ref().unwrap().terminal, Some(Key::of(0, &pane)));
+        app.disconnect(0);
+        assert!(app.mini.as_ref().unwrap().terminal.is_none());
+        assert_eq!(app.workspace.order, [Key::of(1, &pane)]);
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.tabs.get_mut(&Key::of(1, &pane)).unwrap().live());
+        assert!(app.snapshot().tabs == [app.reference(Key::of(1, &pane))]);
     }
 
     #[test]
@@ -2519,6 +3192,48 @@ mod tests {
     }
 
     #[test]
+    fn rendering_does_not_reschedule_host_inventory() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), false);
+        let ctx = egui::Context::default();
+        for (compact, interval, delay) in [(false, 3, 3), (true, 3, 10), (true, 20, 20)] {
+            if compact && app.mini.is_none() {
+                app.resize(&ctx);
+            }
+            app.prefs.interval = interval;
+            let before = Instant::now();
+            inventory(&mut app, vec![fixture_pane()]);
+            let deadline = app.servers[0].next;
+            let expected = Duration::from_secs(delay);
+            assert!(deadline >= before + expected && deadline <= Instant::now() + expected);
+            for _ in 0..10 {
+                app.sync(&ctx);
+                assert_eq!(app.servers[0].next, deadline);
+                assert!(app.servers[0].pending.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn idle_terminals_wait_for_output_or_inventory() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        let now = Instant::now();
+        let poll = Duration::from_secs(3);
+        app.add(fixture_host(), false);
+        let key = Key::of(0, &fixture_pane());
+        app.workspace.open(key);
+        app.servers[0].next = now + poll;
+        assert_eq!(app.next_repaint(now, false), poll);
+        let ctx = egui::Context::default();
+        app.resize(&ctx);
+        app.mini.as_mut().unwrap().terminal = Some(key);
+        assert_eq!(app.next_repaint(now, false), poll);
+        app.mini.as_mut().unwrap().terminal = None;
+        assert_eq!(app.next_repaint(now, false), Duration::from_secs(1));
+        assert_eq!(app.next_repaint(now, true), poll);
+    }
+
+    #[test]
     fn idle_dashboard_waits_for_the_next_visible_deadline() {
         let mut app = App::empty(Preferences::default(), vec![], String::new());
         let now = Instant::now();
@@ -2682,6 +3397,236 @@ mod tests {
             modifiers,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn find_in_both_views_never_forwards_text_or_keys_to_the_shell() {
+        use egui::{Key as K, Modifiers as M};
+        for (mini, split) in [(false, false), (true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            let mut app = App::empty(Preferences::default(), vec![], String::new());
+            app.add(fixture_host(), true);
+            let pane = fixture_pane();
+            let key = Key::of(0, &pane);
+            inventory(&mut app, vec![pane.clone()]);
+            let mut tab = Tab::test_client(ctx.clone());
+            let rx = tab.intercept_input();
+            app.tabs.insert(key, tab);
+            let mut other_input = None;
+            if split {
+                let other = Pane {
+                    session: 7,
+                    pane: 5,
+                    ..pane.clone()
+                };
+                let left = Key::of(0, &other);
+                inventory(&mut app, vec![other, pane.clone()]);
+                let mut tab = Tab::test_client(ctx.clone());
+                other_input = Some(tab.intercept_input());
+                app.tabs.insert(left, tab);
+                app.workspace.open(left);
+                app.workspace.split(key);
+            } else {
+                app.workspace.open(key);
+            }
+            if mini {
+                app.resize(&ctx);
+                app.open_compact(key, &pane, &ctx);
+            }
+            let frame = |app: &mut App, mut raw: egui::RawInput| {
+                let size = if mini {
+                    vec2(640., 396.)
+                } else {
+                    vec2(1100., 720.)
+                };
+                raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+                app.navigation_input(&ctx, &mut raw);
+                let _ = ctx.run(raw, |ctx| app.render(ctx));
+            };
+            frame(&mut app, Default::default());
+            frame(&mut app, Default::default());
+            frame(&mut app, shortcut_input(K::F, M::COMMAND | M::SHIFT));
+            assert!(matches!(app.dialog, Some(Dialog::Find(_, _))));
+            frame(&mut app, Default::default());
+            frame(
+                &mut app,
+                egui::RawInput {
+                    events: vec![egui::Event::Text("word".into())],
+                    ..Default::default()
+                },
+            );
+            let Some(Dialog::Find(k, ref find)) = app.dialog else {
+                panic!("missing search")
+            };
+            assert_eq!(key, k);
+            assert_eq!(find.query(), "word");
+            frame(&mut app, shortcut_input(K::Enter, M::NONE));
+            frame(&mut app, shortcut_input(K::Escape, M::NONE));
+            assert!(app.dialog.is_none());
+            assert!(rx.try_recv().is_err());
+            if let Some(left) = other_input {
+                assert!(left.try_recv().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn event_history_respects_mutes_and_cannot_target_replacement_sessions() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), true);
+        let mut pane = fixture_pane();
+        pane.command = "secret argument".into();
+        pane.event = "working:opencode-auto".into();
+        inventory(&mut app, vec![pane.clone()]);
+        assert!(app.notifications.is_empty());
+        pane.event = "waiting:opencode-auto".into();
+        inventory(
+            &mut app,
+            vec![
+                pane.clone(),
+                Pane {
+                    session: 9,
+                    ..pane.clone()
+                },
+            ],
+        );
+        inventory(&mut app, vec![pane.clone()]);
+        assert_eq!(app.notifications.len(), 1);
+        assert_eq!(
+            app.notifications[0].message,
+            "OpenCode needs your input · private"
+        );
+        assert!(app.history_target(&app.notifications[0]).is_some());
+        app.servers[0].muted.insert(pane.session);
+        pane.event = "error:opencode-auto".into();
+        inventory(&mut app, vec![pane.clone()]);
+        app.servers[0].muted.clear();
+        assert_eq!(app.notifications.len(), 1);
+        pane.event = "idle:opencode-auto".into();
+        inventory(&mut app, vec![pane.clone()]);
+        assert!(app.notifications[0].message.contains("turn ended"));
+        app.prefs.quiet = false;
+        for i in 1..=110 {
+            pane.event = format!("waiting:codex-{i}");
+            inventory(&mut app, vec![pane.clone()]);
+        }
+        assert_eq!(app.notifications.len(), 100);
+        assert!(!app.notifications[0].message.contains("secret"));
+        let ctx = egui::Context::default();
+        app.dialog = Some(Dialog::History);
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+        assert!(matches!(app.dialog, Some(Dialog::History)));
+        inventory(
+            &mut app,
+            vec![Pane {
+                started: 54,
+                ..pane.clone()
+            }],
+        );
+        assert!(app.history_target(&app.notifications[0]).is_none());
+        app.disconnect(0);
+        inventory(&mut app, vec![pane]);
+        assert!(app.history_target(&app.notifications[0]).is_none());
+    }
+
+    #[test]
+    fn rename_dialog_submits_one_guarded_request_and_refreshes_inventory() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(
+            Host {
+                alias: ":local".into(),
+                port: None,
+                socket: None,
+                tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/history/tmux").into()),
+            },
+            false,
+        );
+        let pane = Pane {
+            server: 321,
+            started: 10,
+            session: 0,
+            window: 1,
+            pane: 3,
+            ..fixture_pane()
+        };
+        let key = Key::of(0, &pane);
+        inventory(&mut app, vec![pane.clone()]);
+        app.tabs.insert(key, Tab::test_client(ctx.clone()));
+        app.workspace.open(key);
+        app.dialog = Some(Dialog::Rename {
+            key,
+            epoch: 0,
+            original: pane.title,
+            name: "renamed".into(),
+            focus: true,
+        });
+        for input in [
+            egui::RawInput::default(),
+            egui::RawInput::default(),
+            shortcut_input(egui::Key::Enter, egui::Modifiers::NONE),
+        ] {
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+        }
+        assert!(app.dialog.is_none());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while app.servers[0].pending.is_some() {
+            app.sync(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.text.is_empty(), "{}", app.text);
+        assert_eq!(app.servers[0].generation, 1);
+        assert_eq!(app.tabs[&key].name, "renamed");
+        assert_eq!(app.workspace.focus, Some(key));
+    }
+
+    #[test]
+    fn rename_refreshes_tab_title_without_changing_locks_or_identity() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.add(fixture_host(), true);
+        let mut pane = fixture_pane();
+        inventory(
+            &mut app,
+            vec![
+                pane.clone(),
+                Pane {
+                    title: "other".into(),
+                    session: 9,
+                    ..pane.clone()
+                },
+            ],
+        );
+        let key = Key::of(0, &pane);
+        let ctx = egui::Context::default();
+        app.tabs.insert(key, Tab::test_client(ctx.clone()));
+        app.workspace.open(key);
+        app.workspace.protected.insert(key);
+        app.servers[0].muted.insert(key.session);
+        app.servers[0].favorites.insert(key.session);
+        assert!(app.servers[0].can_rename(&pane, "build-1"));
+        for name in ["", "-x", "bad.name", "bad$name", "other", "private"] {
+            assert!(!app.servers[0].can_rename(&pane, name));
+        }
+        app.dialog = Some(Dialog::Rename {
+            key,
+            epoch: 0,
+            original: pane.title.clone(),
+            name: "build-1".into(),
+            focus: true,
+        });
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+        assert!(matches!(app.dialog, Some(Dialog::Rename { .. })));
+        pane.title = "updated".into();
+        inventory(&mut app, vec![pane]);
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+        assert!(app.dialog.is_none());
+        assert!(app.servers[0].pending.is_none());
+        assert_eq!(app.tabs[&key].name, "updated");
+        assert_eq!(app.workspace.focus, Some(key));
+        assert!(app.protected(key));
+        assert!(app.servers[0].muted.contains(&key.session));
+        assert!(app.servers[0].favorites.contains(&key.session));
     }
 
     #[test]

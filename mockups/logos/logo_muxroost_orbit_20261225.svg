@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+ <title>MuxRoost — Orbit</title>
+ <rect width="128" height="128" rx="30" fill="#14254B"/>
+ <path fill="#96ABFF" d="M16 24L64 44L112 24V58A48 48 0 0 1 16 58Z"/>
+ <path fill="#14254B" d="M16 38L64 57L112 38V57L64 76L16 57Z"/>
+ <g fill="#F4FAFF"><circle cx="42" cy="61" r="20"/><circle cx="86" cy="61" r="20"/></g>
+ <g fill="#14254B"><circle cx="46" cy="61" r="10"/><circle cx="82" cy="61" r="10"/><path d="M55 80H73L64 93Z"/></g>
+</svg>

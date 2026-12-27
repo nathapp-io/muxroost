@@ -2,6 +2,7 @@
 # Isolated output fixtures for active history and selected pane previews.
 case "$*" in
     '-u list-panes -a '*) echo '/dev/pts/1|0|%3|bash||321 $0 @1 %3 10 20 0		bash	renamed' ;;
+    'if-shell -F -t $0: #{==:#{pid}:#{start_time}:#{session_id},321:10:$0} '"rename-session -t '\$0' renamed ; display-message -p -t '\$0:' '#{session_name}'") echo renamed ;;
 
     'if-shell -F -t $0: #{==:#{pid}:#{start_time}:#{session_id},321:10:$0} '"display-message -p -t '\$0:' '#{pane_current_path}'") printf '%s\n' '/tmp/project with spaces' ;;
     'if-shell -F -t $0: #{==:#{pid}:#{start_time}:#{session_id},321:10:$0} '"capture-pane -p -t '\$0:' -S -1000")

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" fill="#111418">
+  <title>MuxRoost — Lens Owl</title>
+  <path fill-rule="evenodd" d="
+    M6 17Q44 23 64 46Q84 23 122 17L115 40A33 33 0 0 1 74 91L64 108L54 91A33 33 0 0 1 13 40Z
+    M57 63A20 20 0 1 1 17 63A20 20 0 1 1 57 63Z
+    M111 63A20 20 0 1 1 71 63A20 20 0 1 1 111 63Z"/>
+  <circle cx="40" cy="63" r="9"/><circle cx="88" cy="63" r="9"/>
+</svg>
