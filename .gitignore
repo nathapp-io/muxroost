@@ -2,8 +2,19 @@
 /muxroost.toml
 .DS_Store
 *.log
-.env
 /dist/
+
+# Local credentials and SSH keys
+.env
+.env.*
+!.env.example
+credentials.json
+secrets.toml
+*.pem
+*.key
+id_rsa
+id_ed25519
+id_ecdsa
 
 # Python bytecode
 __pycache__/
