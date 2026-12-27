@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #include <stdio.h>
+#include <unistd.h>
 
 // The accessory process owns the menu bar item. It never activates the
 // application on a background update.
@@ -101,6 +102,52 @@ void mux_desktop(int tray, int mini, int pin) {
         });
         [NSApp run];
     }
+}
+
+static NSWindow *main_window(void) {
+    for (NSWindow *window in NSApp.windows) {
+        if (window.canBecomeMainWindow && window.visible) return window;
+    }
+    return nil;
+}
+
+// FullScreenPrimary keeps the window's own fullscreen button working.
+static void set_spaces(NSWindow *window, BOOL join) {
+    NSWindowCollectionBehavior behavior = window.collectionBehavior;
+    behavior &= ~(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenPrimary);
+    behavior |= NSWindowCollectionBehaviorFullScreenAuxiliary |
+                (join ? NSWindowCollectionBehaviorCanJoinAllSpaces : NSWindowCollectionBehaviorFullScreenPrimary);
+    window.collectionBehavior = behavior;
+}
+
+// Let a pinned window float over other applications' fullscreen Spaces. macOS
+// only honors this for a window that an accessory application first shows at
+// floating level with both behaviors set. FullScreenAuxiliary must then stay
+// set. Launch that way, then restore the Dock icon and the requested state.
+int mux_join_spaces(int join) {
+    static BOOL started = NO, ready = NO, wanted = NO;
+    if (!NSThread.isMainThread || !NSApp) return 0;
+    NSWindow *window = main_window();
+    if (!window) return 0;
+    wanted = join != 0;
+    if (ready) {
+        set_spaces(window, wanted);
+        return 1;
+    }
+    if (started) return 1;
+    started = YES;
+    set_spaces(window, YES);
+    window.level = NSFloatingWindowLevel;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+        ready = YES;
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        // Opened from Finder or the Dock. The policy change can drop focus.
+        if (getppid() == 1) [NSApp activateIgnoringOtherApps:YES];
+        if (wanted) return;
+        set_spaces(window, NO);
+        window.level = NSNormalWindowLevel;
+    });
+    return 1;
 }
 
 #import <UserNotifications/UserNotifications.h>

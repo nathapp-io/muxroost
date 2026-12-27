@@ -20,7 +20,7 @@ fixture() {
     shift
     if [ "$1" = list-panes ]; then
         for pair in 1:codex 2:claude 3:bun 4:node 5:bun 6:node 7:bash 8:codex 9:claude 10:nax 11:codex 12:claude 13:nax 14:codex 15:codex 16:claude 17:codex 18:nax 19:codex 20:bash 21:nax 22:claude 23:codex 24:claude 25:codex 26:nax 27:claude 28:nax 29:nax 30:codex 31:claude 32:claude 33:claude 34:claude 35:claude 36:claude 37:claude 38:claude 39:claude 40:claude \
-            41:opencode 42:node 43:bun 44:opencode 45:opencode 46:opencode-linux-x64 47:opencode 48:codex 49:claude 50:nax 51:codex 52:claude 53:opencode 54:opencode 55:nax 56:codex 57:opencode 58:opencode; do
+            41:opencode 42:node 43:bun 44:opencode 45:opencode 46:opencode-linux-x64 47:opencode 48:codex 49:claude 50:nax 51:codex 52:claude 53:opencode 54:opencode 55:nax 56:codex 57:opencode 58:opencode 59:codex 60:codex 61:codex; do
             id=${pair%:*}
             cmd=${pair#*:}
             event=
@@ -90,6 +90,9 @@ fixture() {
         %56) echo '› ' ;;
         %57) echo '  3. Type your own answer  ' ;;
         %58) echo 'esc again to interrupt' ;;
+        %59) printf '%s\n' 'Folder access' '/private-text' 'Trust this folder? Codex can read, edit, and run files here.' '› 1. Trust and continue' '  2. Back to Agent Command Center' '  enter continue · esc back · ⌃c quit' ;;
+        %60) printf '%s\n' 'Choose this option:' '1. Trust and continue' '› ' '? for shortcuts' ;;
+        %61) printf '%s\n' 'Press enter continue · esc back' '› ' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
     esac
 }

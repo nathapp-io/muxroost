@@ -890,7 +890,10 @@ mod tests {
                 "error:nax-auto",
                 "idle:codex-901",
                 "waiting:opencode-auto",
-                "working:opencode-auto"
+                "working:opencode-auto",
+                "waiting:codex-auto",
+                "idle:codex-auto",
+                "idle:codex-auto"
             ]
         );
         assert_eq!(panes[20].work.label(), "2 subagents · 1 shell");

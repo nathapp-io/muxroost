@@ -1381,6 +1381,7 @@ dependencies = [
  "url",
  "vt100",
  "vte",
+ "winit",
 ]
 
 [[package]]
