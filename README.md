@@ -2,7 +2,7 @@
 
 Monitor local and remote tmux sessions from a Linux or macOS desktop. Preview one pane live, attach in a terminal tab or your usual terminal, and keep watching other work from a compact pinned window.
 
-**0.4.0-preview.2 (unreleased)** · [Published preview](https://github.com/nathapp-io/muxroost/releases/tag/v0.4.0-preview.1) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
+**0.4.0-preview.2** · [Published previews](https://github.com/nathapp-io/muxroost/releases) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
 
 ## Install the preview
 

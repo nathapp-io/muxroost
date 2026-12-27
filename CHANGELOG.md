@@ -1,10 +1,15 @@
 # MuxRoost changelog
 
-## 0.4.0-preview.2 (unreleased)
+## 0.4.0-preview.2
+
+Mini now groups sessions by host and keeps waiting sessions visible even when their host is collapsed. You can search terminal history, rename a session without reopening its tabs, and return to a session from recent agent events.
+
+This preview targets Linux x86_64 and Apple silicon Macs. The macOS app is ad hoc signed and has no notarization. Physical display recovery, real network interruptions and 24-hour stability remain under review. See the [release checks](MASTER_PLAN.md) for details.
+
+### Changes since preview 1
 
 - Group Mini sessions by host with collapsible headings, connection status and alert counts. Keep unmuted waiting and error sessions above collapsed hosts and number only visible sessions.
 - Use icons for Expand and Pin in Mini. Include friendly host labels in desktop alerts and add agent badges to the Shell Owl on Linux.
-
 - Keep launch-file terminal overrides separate from saved settings. Report invalid configuration by line or host number without echoing file contents. Unknown settings or invalid hosts cause the whole launch file to be ignored.
 - Preserve saved profiles and tab references when Save and connect is blocked. Distinguish local tmux errors from SSH failures.
 - Close stale session creation forms when the tmux server changes. Block new windows while protected creation is unresolved and keep active locks when forgetting a connecting profile.

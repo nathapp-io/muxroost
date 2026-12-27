@@ -17,14 +17,14 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 
 ## 0.4.0-preview.2 release checks
 
-Local Linux x86_64 audit updated on 27 December 2026. No Git commit ID was available in this workspace. Repeat the checks on the release commit before publishing.
+Verification updated on 27 December 2026. The [Desktop workflow for 93ced0a](https://github.com/nathapp-io/muxroost/actions/runs/52056291889) passed on Ubuntu and macOS. The [secret scan for 93ced0a](https://github.com/nathapp-io/muxroost/actions/runs/52056291789) passed. The release workflow rebuilds and checks each platform from the version tag.
 
 | Check | Evidence | Remaining work |
 |---|---|---|
 | Settings and privacy | Regression tests covered blocked profile edits, restored settings, invalid launch files and exclusion of temporary profile data, preview text and event history from saved preferences. | Check the packaged app with a clean profile and an existing profile. |
-| Application and SSH | The regular and release suites each reported 164 passed and 4 ignored. Both private OpenSSH tests and the font test passed separately. Formatting, Clippy, Python hooks and OpenCode plugin tests passed. | The sandbox denied tmux sockets, blocking the disposable server, agent events and tmux integration tests. Rerun these and the native X11, Wayland and macOS checks. |
-| Distribution | Linux release build, archive checksum, packaged file checks, clean install and reinstall passed in temporary user directories. The release script passed against a mock publisher. | Check fresh machines, macOS packaging and the release tag. No publication was performed during this audit. |
-| Performance | The 26 December Linux X11 build passed the 30-pane inventory, idle CPU (0.293% of one core) and job survival (30/30) checks. Median time for 100 headless frames over seven release runs was 6.44 ms for Mini with 30 simulated sessions and 12.54 ms for a 140 × 42 terminal. | Live checks remain pending for the 27 December rebuild (`859e1ac3…`). Measure preview latency and complete a 24-hour soak to assess memory growth and job survival. |
+| Application and SSH | On Linux x86_64 at `93ced0a`, 164 Rust tests passed in the regular suite. Both private OpenSSH tests, the font test and xterm handoff under Xvfb passed separately. Live tmux inventory and agent event checks passed. | Check physical X11, Wayland and macOS desktops, real SSH interruptions and agent turns in [#21](https://github.com/nathapp-io/muxroost/issues/21). |
+| Distribution | CI verified the installed Linux package with 30 disposable panes and checked the installed macOS bundle and ad hoc signature. The release script passed against a mock publisher. | Check downloads on fresh machines, including Gatekeeper behavior, and verify the release tag and checksums in [#10](https://github.com/nathapp-io/muxroost/issues/10). |
+| Performance | The 26 December Linux X11 build passed the 30-pane inventory, idle CPU (0.293% of one core) and job survival (30/30) checks. Median time for 100 headless frames over seven release runs was 6.44 ms for Mini with 30 simulated sessions and 12.54 ms for a 140 × 42 terminal. | Measure native idle CPU and preview latency on the release build. Complete a 24-hour soak to assess memory growth and job survival. |
 
 ### Native Linux idle check
 
