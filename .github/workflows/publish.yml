@@ -1,10 +1,6 @@
 name: Publish verified packages
 on:
   workflow_call:
-    inputs:
-      platform:
-        type: string
-        required: true
 
 permissions:
   contents: write
@@ -12,10 +8,6 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    # Serialize only the uploads so the two previews cannot race to create the release.
-    concurrency:
-      group: upload-${{ github.ref }}
-      cancel-in-progress: false
     steps:
       - name: Check out the exact event commit
         run: |
@@ -30,11 +22,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/download-artifact@v8
         with:
-          pattern: ${{ inputs.platform == 'linux' && 'muxroost-ubuntu-24.04' || inputs.platform == 'macos' && 'muxroost-macos-latest' || 'muxroost-*' }}
+          pattern: muxroost-*
           merge-multiple: true
           path: dist
       - name: Verify checksums and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ inputs.platform }}
-        run: bash scripts/publish.sh "$PLATFORM"
+        run: bash scripts/publish.sh

@@ -26,16 +26,14 @@ git tag -a "v$version" -m "MuxRoost $version" &&
 git push origin "refs/tags/v$version"
 ```
 
-For a preview, the first passing platform creates the prerelease with its archive and checksum. The other platform adds its files when ready. Check the individual publish jobs even if the overall workflow fails. Prereleases leave Latest unchanged. The repository must allow assets to be added to published prereleases.
+Both preview and stable releases require successful Linux and macOS builds. The publisher checks the tag and both archive checksums, then creates one release with both archives and their checksum files. GitHub locks the assets at publication. Prereleases leave Latest unchanged. The macOS app is ad hoc signed and lacks notarization.
 
-For stable tags, both Desktop jobs must pass before the workflow publishes either package. Every publish job checks the archive checksums and confirms the tag still points to the tested commit. The macOS app is ad hoc signed and lacks notarization.
+### Retry a preview
 
-### Retry one preview platform
-
-Rerun the failed job in Actions, or dispatch against the original preview tag. For example, after the updated workflow is on the default branch and included in the tag, run the following command.
+For a failed build, rerun failed jobs in Actions. To rebuild both platforms before publication, run the workflow against an existing preview tag that includes the combined workflow.
 
 ```sh
-gh workflow run release.yml --ref v0.4.0-preview.2 -f platform=macos
+gh workflow run release.yml --ref v0.4.0-preview.3
 ```
 
-Use `platform=linux` for Linux. The workflow keeps existing assets and refuses to pair an existing checksum with a different archive. For source fixes, use a new version and tag. Run `bash tests/release.sh` on Linux to test publication with a simulated GitHub CLI.
+Check for an unfinished draft before retrying a failed upload. Never move a published tag or try to add assets to an immutable release. Use a new version and tag for any correction. Run `bash tests/release.sh` on Linux to test publication with a simulated GitHub CLI.
