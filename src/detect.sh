@@ -18,6 +18,11 @@ wrappers() {
             else if ($3 ~ /(^|\/)nax(\.js)?$/ && $4 == "run") agent="nax-run"
             else if ($3 ~ /(^|\/)(node|bun|bunx|deno)$/) {
                 i=4
+                # Bun can prepend runtime flags before the nax script.
+                # Skip only known flags so script arguments stay out of detection.
+                if ($3 ~ /(^|\/)bun$/) {
+                    while ($i ~ /^--config=./ || $i == "--no-env-file") i++
+                }
                 if ($i == "run") i++
                 if ($i ~ /(^|\/)codex(\.js)?$/) agent="codex"
                 else if ($i ~ /(^|\/)opencode(\.js)?$/) agent="opencode"
@@ -35,6 +40,8 @@ detect() {
         codex|codex-*) agent=codex ;;
         opencode|opencode.js|opencode-linux-*|opencode-darwin-*) agent=opencode ;;
         claude|claude-*) agent=claude ;;
+        # tmux can report the parent shell for a scripted foreground run.
+        sh|bash|zsh|fish|dash) [ "$3" = nax-run ] || return; agent=nax-run ;;
         nax|nax.js) agent=${3:-nax} ;;
         node|bun|bunx|deno|[0-9]*.[0-9]*.[0-9]*) agent=$3 ;;
         *) return ;;
@@ -50,7 +57,7 @@ __CLASSIFIER__
 rows=$(mux list-panes -a -F '__FORMAT__') || exit $?
 ttys=$(printf '%s\n' "$rows" | awk -F'|' '
     $2 == 0 && $1 ~ /^\/dev\/(pts\/[0-9]+|tty[[:alnum:]]+)$/ &&
-    $4 ~ /(^|\/)(nax(\.js)?|node|bun|bunx|deno|[0-9]+\.[0-9]+\.[0-9]+.*)$/ && !seen[$1]++ {
+    $4 ~ /(^|\/)(sh|bash|zsh|fish|dash|nax(\.js)?|node|bun|bunx|deno|[0-9]+\.[0-9]+\.[0-9]+.*)$/ && !seen[$1]++ {
         printf "%s%s", sep, substr($1,6); sep=","
     }')
 # Resolve wrapper names and mark duplicate pane IDs before capture. Preserve
@@ -66,7 +73,7 @@ ttys=$(printf '%s\n' "$rows" | awk -F'|' '
     case "$first:$dead:$event" in
         1:0:|1:0:idle:codex-[0-9]*|1:0:idle:claude-[0-9]*|1:0:idle:opencode-[0-9]*)
             case "${cmd##*/}" in
-                codex|codex-*|opencode|opencode.js|opencode-linux-*|opencode-darwin-*|claude|claude-*|nax|nax.js|node|bun|bunx|deno|[0-9]*.[0-9]*.[0-9]*)
+                codex|codex-*|opencode|opencode.js|opencode-linux-*|opencode-darwin-*|claude|claude-*|sh|bash|zsh|fish|dash|nax|nax.js|node|bun|bunx|deno|[0-9]*.[0-9]*.[0-9]*)
                     sample=$(detect "$pane" "$cmd" "$agent" "$event" </dev/null 2>/dev/null) ;;
             esac ;;
     esac

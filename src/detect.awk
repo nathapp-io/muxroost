@@ -102,7 +102,7 @@ END {
     tasks += jobs
     if (waiting) state = "waiting"
     else if (error) state = "error"
-    else if (busy || (run && n)) state = "working"
+    else if (busy || run) state = "working"
     else if (agents || shells || tasks) state = "background"
     else if (idle) state = "idle"
     if (state != "") {
