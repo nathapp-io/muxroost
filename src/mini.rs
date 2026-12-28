@@ -205,8 +205,8 @@ fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
     let color = match agent {
         "Claude Code" => Color32::from_rgb(255, 153, 102),
         "Codex" => theme::INK,
-        "OpenCode" => Color32::from_rgb(102, 198, 255),
-        "nax" => Color32::from_rgb(191, 155, 255),
+        "OpenCode" => Color32::from_gray(238),
+        "nax" => Color32::from_rgb(248, 250, 252),
         _ => DIM,
     };
     p.rect_filled(
@@ -224,23 +224,41 @@ fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
             }
         }
         "OpenCode" => {
-            p.rect_stroke(
-                Rect::from_center_size(center, Vec2::splat(15.)),
-                2,
-                stroke,
-                egui::StrokeKind::Middle,
-            );
+            // OpenCode's 4 × 5 grid has a one-cell rim and a recessed lower square.
             p.rect_filled(
-                Rect::from_center_size(center + vec2(0., 2.), vec2(7., 4.)),
+                Rect::from_center_size(center + vec2(0., 2.), Vec2::splat(8.)),
                 0,
-                color,
+                Color32::from_gray(75),
+            );
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(16., 20.)),
+                0,
+                Stroke::new(4_f32, color),
+                egui::StrokeKind::Inside,
             );
         }
         "nax" => {
-            for x in [-7., 0.] {
-                line(vec2(x, 5.), vec2(x + 4., -5.));
-                line(vec2(x + 4., -5.), vec2(x + 7., 5.));
-            }
+            // Map the 32-unit nathapp.io favicon to Mini's 20-point frame.
+            let scale = 20. / 28.;
+            let point = |x: f32, y: f32| center + vec2(x - 16., y - 16.) * scale;
+            p.rect(
+                Rect::from_center_size(center, Vec2::splat(20.)),
+                5,
+                Color32::from_rgb(2, 6, 23),
+                Stroke::new(2.2_f32 * scale, color),
+                egui::StrokeKind::Middle,
+            );
+            let path = |points: [egui::Pos2; 3], ink| {
+                p.add(egui::Shape::line(points.to_vec(), Stroke::new(2_f32, ink)));
+                for pt in points {
+                    p.circle_filled(pt, 1., ink);
+                }
+            };
+            path([point(8.5, 11.), point(13.5, 16.), point(8.5, 21.)], color);
+            path(
+                [point(16.5, 17.5), point(19.5, 20.5), point(24.5, 12.5)],
+                Color32::from_rgb(34, 197, 94),
+            );
         }
         _ => {
             if agent == "Codex" {

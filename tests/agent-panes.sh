@@ -1,7 +1,16 @@
 # Simulated processes and tmux panes for the actual inventory script.
 ps() {
     echo ps >&3
-    for id in 3 4 5 6 42 43; do
+    case ",$3," in
+        *,ttys005,*) echo 'ttys005 S+ bun --config=/dev/null --no-env-file /Users/test/.bun/bin/nax run private-argument' ;;
+    esac
+    case ",$3," in
+        *,ttys009,*)
+            echo 'ttys009 Ss+ bash'
+            echo 'ttys009 S+ bun --config=/dev/null --no-env-file /Users/test/.bun/bin/nax run private-argument'
+            echo 'ttys009 S+ caffeinate -i bun /bin/nax run' ;;
+    esac
+    for id in 3 4 5 6 7 20 42 43; do
         case ",$3," in *,pts/$id,*) ;; *) continue ;; esac
         printf 'pts/%s ' "$id"
         case "pts/$id" in
@@ -10,6 +19,8 @@ ps() {
             pts/5) echo 'S+ /opt/bun /bin/nax.js run feature private-argument' ;;
             pts/42) echo 'Sl+ node /opt/opencode-ai/bin/opencode private-argument' ;;
             pts/43) echo 'S+ bun run /bin/opencode.js' ;;
+            pts/7) echo 'S bun /bin/nax run' ;;
+            pts/20) echo 'S+ bun unrelated.js /bin/nax run' ;;
             pts/6) echo 'S node /bin/codex' ;;
         esac
     done
@@ -35,6 +46,8 @@ fixture() {
             if [ "$id" = 15 ]; then dead=1; fi
             printf '/dev/pts/%s|%s|%%%s|%s|%s|321 $0 @1 %%%s 10 20 0\t%s\t%s\tdev|test\n' "$id" "$dead" "$id" "$cmd" "$event" "$id" "$event" "$cmd"
         done
+        printf '/dev/ttys005|0|%%62|bun||321 $0 @1 %%62 10 20 0\t\tbun\tdev|test\n'
+        printf '/dev/ttys009|0|%%63|bash||321 $1 @2 %%63 10 20 0\t\tbash\tdev|test\n'
         printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
@@ -93,6 +106,8 @@ fixture() {
         %59) printf '%s\n' 'Folder access' '/private-text' 'Trust this folder? Codex can read, edit, and run files here.' '› 1. Trust and continue' '  2. Back to Agent Command Center' '  enter continue · esc back · ⌃c quit' ;;
         %60) printf '%s\n' 'Choose this option:' '1. Trust and continue' '› ' '? for shortcuts' ;;
         %61) printf '%s\n' 'Press enter continue · esc back' '› ' ;;
+        %63) printf '\n\n' ;;
+        %62) echo '[17:50:54] ⚠ coding-tool Edit error old_string not found' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
     esac
 }

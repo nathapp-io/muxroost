@@ -893,7 +893,9 @@ mod tests {
                 "working:opencode-auto",
                 "waiting:codex-auto",
                 "idle:codex-auto",
-                "idle:codex-auto"
+                "idle:codex-auto",
+                "working:nax-run-auto",
+                "working:nax-run-auto"
             ]
         );
         assert_eq!(panes[20].work.label(), "2 subagents · 1 shell");
