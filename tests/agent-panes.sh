@@ -48,6 +48,8 @@ fixture() {
         done
         printf '/dev/ttys005|0|%%62|bun||321 $0 @1 %%62 10 20 0\t\tbun\tdev|test\n'
         printf '/dev/ttys009|0|%%63|bash||321 $1 @2 %%63 10 20 0\t\tbash\tdev|test\n'
+        printf '/dev/pts/64|0|%%64|claude||321 $2 @3 %%64 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/65|0|%%65|claude|idle:claude-567|321 $3 @4 %%65 10 20 0\tidle:claude-567\tclaude\tdev|test\n'
         printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
@@ -97,7 +99,7 @@ fixture() {
         %49) printf '%s\n' 'Do you want to proceed?' 'Thinking… (esc to interrupt)' '❯ ' ;;
         %50) printf '%s\n' 'Approval required' 'esc to interrupt · ctrl+b to background' ;;
         %51) echo '2 background terminals running · /ps to view' ;;
-        %52) echo '❯ ' ; echo '← 3 agents · ↓ to manage' ;;
+        %52) printf '%s\n' '✻ Waiting for 2 background agents to finish' '────────' '❯ ' '← 3 agents · ↓ to manage' ;;
         %54) printf '%s\n' 'Permission required' 'esc interrupt' ;;
         %55) echo 'Background task build failed · / commands' ;;
         %56) echo '› ' ;;
@@ -106,6 +108,8 @@ fixture() {
         %59) printf '%s\n' 'Folder access' '/private-text' 'Trust this folder? Codex can read, edit, and run files here.' '› 1. Trust and continue' '  2. Back to Agent Command Center' '  enter continue · esc back · ⌃c quit' ;;
         %60) printf '%s\n' 'Choose this option:' '1. Trust and continue' '› ' '? for shortcuts' ;;
         %61) printf '%s\n' 'Press enter continue · esc back' '› ' ;;
+        %64) printf '%s\n' '✻ Baked for 22s · done 6:22 PM' '※ recap: private-text' 'wrapped recap' '────────' '❯ ' '────────' '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents' ;;
+        %65) printf '%s\n' '❯ ' '←  3 agents · ↓ to manage' ;;
         %63) printf '\n\n' ;;
         %62) echo '[17:50:54] ⚠ coding-tool Edit error old_string not found' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
