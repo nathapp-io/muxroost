@@ -187,6 +187,8 @@ Each run starts a private tmux server and 30 sleeping jobs, waits for a full inv
 
 Measure visible discovery and preview separately with video playing. On a healthy LAN, record the screen while creating a pane and then selecting panes with distinct markers. Time creation to visible listing and each selection to the matching rendered marker. Report the slowest discovery and the 19th fastest of 20 preview times (p95), including any timeouts as failures. The first local inventory query excludes rendering and network latency.
 
+On 28 December 2026 the maintainer accepted preview latency on macOS without the screen recording. Key press to preview text received had a p95 of 0.231 seconds over 20 selections. Drawing time was not measured and no video was playing. See #10.
+
 ### Earlier verification
 
 Phase 6 started on 2026-12-23 on Ubuntu 24.04.5 x86_64 with Cargo and rustc 1.100.1. The locked offline release build, rustfmt check, Clippy with warnings denied, 51 Rust tests, two Python hook tests and JavaScript syntax check passed. The Linux preview archive passed checksum verification and a temporary per-user install reproduced the release executable and created the launcher.
