@@ -2,7 +2,7 @@
 // No agent binary, credentials or desktop notification service is involved.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MuxRoost } from '../integrations/v1/muxroost.mjs';
 
@@ -29,6 +29,10 @@ try {
     '-s', 'agent-test', 'sleep 60').split(' ');
   process.env.TMUX = socket + ',' + pid + ',0';
   process.env.TMUX_PANE = pane;
+  // Simulate only the Codex parent. Pane selection and writes go to real tmux.
+  const tty = mux('display-message', '-p', '-t', pane, '#{pane_tty}').replace(/^\/dev\//, '');
+  writeFileSync(join(home, 'ps'), '#!/bin/sh\necho "1 $TEST_TTY codex"\n', {mode: 0o700});
+  const codexEnv = {...process.env, PATH: home + ':' + process.env.PATH, TEST_TTY: tty};
   for (const agent of ['codex', 'claude']) {
     const { hooks } = JSON.parse(readFileSync(new URL(agent + '.json', fixture), 'utf8'));
     const events = [
@@ -40,10 +44,20 @@ try {
     for (const [name, expected] of events) {
       const command = hooks[name][0].hooks[0].command;
       const output = execFileSync('/bin/sh', ['-c', command], {
+        env: agent === 'codex' ? codexEnv : process.env,
         input: '{"prompt":"private fixture text"}', encoding: 'utf8', timeout: 5000,
       });
       assert.equal(output, '');
       check(agent, expected);
+      if (agent === 'codex' && name === 'UserPromptSubmit') {
+        const before = marker();
+        for (const event of ['PermissionRequest', 'SessionEnd']) {
+          execFileSync('/bin/sh', ['-c', hooks[event][0].hooks[0].command], {
+            env: {...codexEnv, TEST_TTY: '?'}, timeout: 5000,
+          });
+          assert.equal(marker(), before);
+        }
+      }
     }
   }
   const plugin = await MuxRoost();

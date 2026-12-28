@@ -50,6 +50,9 @@ fixture() {
         printf '/dev/ttys009|0|%%63|bash||321 $1 @2 %%63 10 20 0\t\tbash\tdev|test\n'
         printf '/dev/pts/64|0|%%64|claude||321 $2 @3 %%64 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/65|0|%%65|claude|idle:claude-567|321 $3 @4 %%65 10 20 0\tidle:claude-567\tclaude\tdev|test\n'
+        printf '/dev/pts/66|0|%%66|claude||321 $3 @4 %%66 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/67|0|%%67|claude|idle:claude-789|321 $3 @4 %%67 10 20 0\tidle:claude-789\tclaude\tdev|test\n'
+        printf '/dev/pts/68|0|%%68|claude||321 $3 @4 %%68 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
@@ -110,6 +113,9 @@ fixture() {
         %61) printf '%s\n' 'Press enter continue · esc back' '› ' ;;
         %64) printf '%s\n' '✻ Baked for 22s · done 6:22 PM' '※ recap: private-text' 'wrapped recap' '────────' '❯ ' '────────' '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents' ;;
         %65) printf '%s\n' '❯ ' '←  3 agents · ↓ to manage' ;;
+        %66) printf '%s\n' '❯ private-text' '────────' '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents · ↓ to man…' '  ● main' '  ○ general-purpose  Grepping private-text… 2m 11s · ↓ 260.0k tokens' ;;
+        %67) printf '%s\n' '❯ ' '← 4 agents' '● main' '○ Explore  Reading… 12s · ↓ 500 tokens' '○ Plan  Done' '○ general-purpose  Searching… 1m · ↓ 1.2k tokens' ;;
+        %68) printf '%s\n' '○ Explore  Searching… 12s · ↓ 500 tokens' '❯ ' '← 2 agents' '● main' '○ Explore  Done' ;;
         %63) printf '\n\n' ;;
         %62) echo '[17:50:54] ⚠ coding-tool Edit error old_string not found' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;

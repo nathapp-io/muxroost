@@ -1,8 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const MuxRoost = async () => {
+export const MuxRoost = async () => createAdapter(false);
+
+function createAdapter(streaming) {
   // One tmux marker represents all sessions handled by this plugin instance.
   // Keep only IDs and states. Never forward questions, answers or tool data.
   const sessions = new Map();
@@ -11,13 +13,14 @@ export const MuxRoost = async () => {
   const aggregate = s => s.requests.size ? 'waiting' : s.state;
   const queue = [];
   let pending;
+  const args = state => [join(homedir(), '.config/muxroost/v1/status.py'), 'opencode', state];
 
   async function drain() {
     try {
       while (queue.length) {
         const state = queue.shift();
         await new Promise(resolve => {
-          execFile('python3', [join(homedir(), '.config/muxroost/v1/status.py'), 'opencode', state],
+          execFile('python3', args(state),
             {timeout: 900}, err => {
               if (err && !queue.length) last = '';
               resolve();
@@ -29,12 +32,15 @@ export const MuxRoost = async () => {
     }
   }
 
-  function update({type, properties: p = {}}) {
+  function update({type, data, properties: p = data ?? {}}) {
     const id = p.sessionID ?? p.info?.id ?? '';
     const session = sessions.get(id) ?? {state: 'idle', requests: new Set()};
     const previous = sessions.has(id) && aggregate(session);
     switch (type) {
       case 'session.created':
+        break;
+      case 'session.execution.started':
+        session.state = 'working';
         break;
       case 'session.deleted':
         if (previous) totals[previous]--;
@@ -59,8 +65,11 @@ export const MuxRoost = async () => {
         // fall through
       case 'session.idle':
       case 'session.error':
+      case 'session.execution.succeeded':
+      case 'session.execution.interrupted':
+      case 'session.execution.failed':
         session.requests.clear();
-        session.state = type === 'session.error' ? 'error' : 'idle';
+        session.state = type === 'session.error' || type === 'session.execution.failed' ? 'error' : 'idle';
         break;
       default:
         return false;
@@ -78,6 +87,16 @@ export const MuxRoost = async () => {
         : totals.working ? 'working' : totals.idle ? 'idle' : 'clear';
       if (state === last) return pending;
       last = state;
+      // A standalone v2 server may exit immediately after the final event.
+      // The stream consumer serializes events, so earlier writes are done.
+      if (streaming && ['idle', 'error', 'clear'].includes(state)) {
+        try {
+          execFileSync('python3', args(state), {timeout: 900, stdio: 'ignore'});
+        } catch {
+          last = '';
+        }
+        return;
+      }
       // Keep normal transitions ordered. If the helper falls behind,
       // discard stale intermediate states and retain the current aggregate.
       if (queue.length >= 8) queue.length = 0;
@@ -86,4 +105,24 @@ export const MuxRoost = async () => {
       return pending;
     },
   };
+}
+
+// OpenCode 1 loads server(). OpenCode 2 expects setup() to return before
+// dispatching turns, so consume its event stream outside the startup path.
+export default {
+  id: 'muxroost',
+  server: MuxRoost,
+  async setup(ctx) {
+    if (!process.env.TMUX_PANE) return;
+    const plugin = createAdapter(true);
+    const events = await ctx.event.subscribe();
+    async function consume() {
+      for await (const event of events) {
+        if (event.type === 'location.shutdown') break;
+        await plugin.event({event});
+      }
+    }
+    // A closed event stream must not terminate the host process.
+    void consume().catch(() => {});
+  },
 };
