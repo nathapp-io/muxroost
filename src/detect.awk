@@ -74,6 +74,9 @@ END {
         } else if (agent == "claude") {
             claude_work(s, i == 1 ? "" : lines[(n-i+1) % 12])
             if (!busy && s ~ /do you want to (proceed|allow|make this edit)|enter to select.*esc to cancel|enter to confirm.*esc to cancel|esc to cancel.*tab to amend|yes, allow once/) waiting = 1
+            # Only count progress rows below the switcher. Finished entries
+            # remain listed, so the switcher total alone cannot prove activity.
+            if (!switcher && s ~ /^[[:space:]]*○ .+… +([0-9]+[hms] +)+· +↓ +[0-9.]+[km]? tokens?[[:space:]]*$/) live_rows++
             if (i <= 5 && s ~ /←[[:space:]]+[0-9]+ agents?([[:space:]]|$)/) switcher = 1
             if ((i <= 5 || switcher) && s ~ /^[[:space:]]*❯([[:space:]]|$)|\? for shortcuts|shift\+tab to cycle/) idle = 1
         } else if (agent == "opencode") {
@@ -91,6 +94,7 @@ END {
     # The same shell count can appear in both the completion line and the footer.
     if (idle && completed_shells > shells) shells = completed_shells
     if (pending) agents = pending
+    else if (switcher && live_rows > agents) agents = live_rows
     tasks -= agents + shells
     if (tasks < 0) tasks = 0
     tasks += jobs

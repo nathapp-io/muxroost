@@ -1,7 +1,16 @@
 # MuxRoost changelog
 
-## Unreleased
+## 0.4.0
 
+The first stable release supports Linux x86_64 and Apple silicon Macs. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.
+
+### Changes since preview 3
+
+- Detect foreground nax runs behind Bun flags and shell wrappers. Update the nax and OpenCode icons in Mini and Linux notifications.
+- Support OpenCode 2 standalone sessions and retain OpenCode 1 support in the same plugin. Replace the installed plugin and restart OpenCode.
+- Show foreground notifications in the macOS banner and notification list on macOS 11 and later.
+- Prevent shared Codex servers from sending hook events to the wrong tmux pane. Update the installed status helper and use `codex --no-daemon` for interactive hooks.
+- Count active Claude Code subagents with visible progress in Mini while ignoring completed switcher entries.
 - Focus MuxRoost when Dashboard, Open Mini or Recover window restores a minimized window on macOS.
 - Show a pinned window over fullscreen applications on macOS. Unpin the window before making MuxRoost itself fullscreen. The Dock icon appears shortly after launch.
 - Launch without taking focus when started from a terminal on macOS. Opening the app from Finder or the Dock still focuses it.

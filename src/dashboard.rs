@@ -861,6 +861,8 @@ impl App {
                     if ui.button(name).clicked(){ ui.ctx().copy_text(example.into()); }
                 }
             });
+            ui.weak("For Codex hooks, start each pane with codex --no-daemon and review /hooks. Shared servers can inherit another pane’s ID. Unverified events are ignored.");
+            ui.weak("For OpenCode 2, run opencode --standalone in each pane so the plugin uses that pane’s tmux environment.");
             ui.weak("3. Start a turn and check its pane preview. Active and quiet describe tmux activity only.");
             let mut count = 0;
             for server in &self.servers {

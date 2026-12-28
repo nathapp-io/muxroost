@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MuxRoost } from '../integrations/v1/muxroost.mjs';
+import adapter, { MuxRoost } from '../integrations/v1/muxroost.mjs';
 
 const home = mkdtempSync(join(tmpdir(), 'muxroost-hook-'));
 try {
@@ -55,6 +55,36 @@ with open(os.path.join(os.environ['HOME'], 'events'), 'a') as f:
   assert.equal(history().at(-1), 'waiting');
   await emit('session.deleted', 'burst');
   assert.equal(history().at(-1), 'clear');
+  // OpenCode 2 supplies an async stream with data instead of properties.
+  assert.equal(adapter.id, 'muxroost');
+  assert.equal(adapter.server, MuxRoost);
+  const start = history().length;
+  let finished;
+  const done = new Promise(resolve => { finished = resolve; });
+  async function* stream() {
+    for (const [type, data] of [
+      ['session.created', {}],
+      ['session.execution.started', {}],
+      ['permission.asked', {id: 'p'}],
+      ['session.execution.started', {sessionID:'child'}],
+      ['session.execution.succeeded', {sessionID:'child'}],
+      ['permission.replied', {requestID:'p'}],
+      ['session.execution.succeeded', {}],
+      ['session.execution.started', {}],
+      ['question.asked', {id:'q'}],
+      ['session.execution.interrupted', {}],
+      ['session.execution.started', {}],
+      ['session.execution.failed', {}],
+      ['session.deleted', {sessionID:'child'}],
+      ['session.deleted', {}],
+    ]) yield {type, data: {sessionID:'main', ...data}};
+    finished();
+  }
+  await adapter.setup({event: {subscribe: () => stream()}});
+  await done;
+  assert.deepEqual(history().slice(start), [
+    'idle','working','waiting','working','idle','working','waiting','idle','working','error','clear',
+  ]);
 } finally {
   rmSync(home, {recursive:true,force:true});
 }

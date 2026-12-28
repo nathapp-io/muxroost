@@ -163,7 +163,15 @@ typedef void (*MuxClick)(const char *);
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-    done(UNNotificationPresentationOptionAlert);
+#if __MAC_OS_X_VERSION_MIN_REQUIRED < 110000
+    if (@available(macOS 11.0, *)) {
+        done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+    } else {
+        done(UNNotificationPresentationOptionAlert);
+    }
+#else
+    done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+#endif
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center

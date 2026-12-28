@@ -15,6 +15,58 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#21](https://github.com/nathapp-io/muxroost/issues/21) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## 0.4.0 stable release scope
+
+On 28 December 2026 the maintainer waived three steps for this release. These checks remain unverified and do not block stable. This decision takes precedence over the earlier checklists below.
+
+- Skip the remaining physical desktop tests for multi-monitor recovery, Wayland and fullscreen video.
+- Skip physical network interruption and sleep/wake on Linux and macOS. Simulated SSH recovery and input replay checks remain in scope.
+- Skip fresh-machine installation on Ubuntu and macOS because no fresh machines are available. This includes the Finder and Gatekeeper first-launch checks.
+
+The maintainer chose ad hoc macOS signing for this stable release on 28 December 2026. Keep the Gatekeeper warning in the installation guide. Developer ID signing and notarization are deferred.
+
+### Latest regression results on 28 December 2026
+
+The following acceptance runs used local builds based on `b1b765b` with the changes prepared for 0.4.0. Those builds still displayed preview.3. The [Release workflow](https://github.com/nathapp-io/muxroost/actions/workflows/release.yml) verifies the stable tag and both platform packages before publication.
+
+- **OpenCode compatibility passed.** Live `opencode-go/deepseek-v4.1-flash` turns with OpenCode 1.18.35 on Linux and OpenCode 2.0.27 on macOS updated the intended tmux pane. Linux also passed with copies of the existing RTK and Superpowers plugins configured in a temporary profile. OpenCode 2 now subscribes to its async event stream. Standalone command mode returned to idle before exit. Interactive permission approval produced waiting → working → idle and cancellation returned to idle. Use `--standalone` on 2.x.
+- **Linux** passed the 165 enabled Rust tests, four separately enabled tests, hook fixtures, tmux, X11 focus and external handoff, formatting, Clippy, locked build and mock release tests. Ubuntu reported a SIGSYS crash in a disposable SSH worker despite the SSH assertions passing. An independent Python desktop accessibility probe crashed in AT-SPI. Avoid repeating these probes on the live desktop pending investigation.
+- **macOS** passed all 162 enabled Rust tests and the separate font test, hook fixtures, tmux, formatting, Clippy and the locked build. The simulated Codex hook fixture intermittently missed a marker in earlier runs. The final suite passed, but the intermittent cause remains unconfirmed. Two Linux-only SSH fixtures stayed ignored.
+- **Packaging** passed checksum, temporary installation, reinstall and 30-job survival after ten seconds on both platforms. First inventory queries took 0.20 seconds on Linux and 1.08 seconds on macOS. These timings exclude rendering. The Mac package passed ad hoc signature verification.
+- **GNOME notification click passed** — On Ubuntu GNOME 46, a temporary MuxRoost instance sent one OpenCode waiting alert for two closely spaced test events. The native notification helper was wrapped to log D-Bus signals and request a 90-second expiry. GNOME returned the default action at 21:10:23 MYT and the app attached to `MR-Linux-Test`. Earlier alerts went unseen. Default banner visibility remains unconfirmed.
+- **macOS notification click passed** — After the maintainer enabled notifications, the packaged app sent a native alert for a simulated OpenCode waiting event. The click opened the intended session. At 21:13:02 MYT, tmux confirmed a client attached to `MR-Mac-Test` while the baseline session remained unattached.
+
+### macOS acceptance on 28 December 2026
+
+Apple silicon, macOS 26.5.2, tmux 3.7c, Cargo 1.101.0. Built an unpublished copy of `b1b765b` with the local Claude progress and Codex hook changes. Archive SHA-256 `20159c2cbbc3e075992067571f8c3d7fd39ba9ba8f728f54100cd7a540656c29`. Installed app executable SHA-256 `5e33f8758b302a4e3b01097e40e4a49ccbf648af68757fa0e7ce0c8073180973`.
+
+- **Passed** — All 162 enabled Rust tests, the separate font test, Python and JavaScript hooks, disposable tmux, formatting, Clippy and the locked release build. Two private Linux SSH fixture tests remained ignored. The macOS build warned about the deprecated notification presentation option.
+- **Passed** — Archive checksum, ad hoc signature, temporary-home installation and reinstall. The ten-second smoke test reported the first 30-pane inventory query in 3.70 seconds and all 30 jobs survived termination. This measures query completion only.
+- **Passed** — The packaged app's External button opened Terminal.app through macOS Automation. A separate debug build supplied button coordinates for a synthetic click. The same Terminal client remained attached to the disposable local session and the job retained its PID after a normal app quit. The first click attempt did not reach the button. The successful test used the unmodified packaged app launched with `open`.
+- **Passed** — Codex 0.180.0 with GPT-6 Luna and reviewed hooks in a temporary profile. Two `--no-daemon` clients updated their own panes. The second emitted working → waiting → working → idle for an approved file write. Exit cleared only its own marker. A separate shared-daemon turn and exit left the original pane's sentinel untouched.
+- **Partial** — Claude Code 2.1.358 with Haiku 5.5 returned the expected response and emitted idle → working → idle. Native agent notification clicks and suppression remain open.
+- **Initial failure, resolved above** — OpenCode 2.0.27 returned the expected response but emitted no pane marker. Its loader required a default definition with an ID and a setup or effect function.
+
+### Linux acceptance on 28 December 2026
+
+Ubuntu 24.04.5 x86_64, tmux 3.4, Xvfb with Openbox, xterm 390 and notify-send 0.8.3. Local release build of `b1b765b` with the release scope edits above. Executable SHA-256 `3d39eac5f0141dff20ef181f9bc153501ecd90e89a2a7d2911817bf25478ac0f`. This package was not published.
+
+- All 165 enabled Rust tests passed. The four ignored tests passed separately with fonts, private OpenSSH pipes and xterm. Hook, agent event, tmux, formatting, Clippy, release build, mock publishing and X11 focus checks passed. SSH recovery and input discard used simulated interruptions.
+- The package passed checksum, executable comparison, temporary installation and reinstall. The installed app queried 30 panes in 0.20 seconds. All 30 jobs survived termination after the ten-second smoke test.
+- In the packaged GUI, two local split terminals resized to 69 columns each. Typed and pasted markers reached only their focused panes. Copy screen returned the selected pane's text. One new local session appeared in 2.59 seconds on the virtual display. This sample excludes LAN and video load.
+- External opened xterm. After Quit, the embedded clients detached, xterm still accepted input and all three job PIDs were unchanged. An earlier forced X server shutdown with the app open triggered a winit connection panic. Normal Quit passed.
+- The packaged status helper injected a Codex waiting event in quiet mode and a Claude Code error after quiet mode was disabled. Only the error reached the private D-Bus notification service. The message excluded terminal content. Simulating Open followed by notification closure attached the correct session. Real provider turns, normal hook profiles and desktop notification clicks remain open.
+
+### Live Linux agent acceptance on 28 December 2026
+
+**Interactive Codex routing regression reproduced and fixed locally on Linux.** Tested on Ubuntu 24.04.5, tmux 3.4 and the local release build after the Claude progress-row change. Used temporary adapters, existing sign-ins and real provider turns. All three CLIs returned the requested marker and emitted idle → working → idle in single-turn command mode.
+
+- Codex 0.180.0 with GPT-6 Luna passed in `codex exec` after normal hook review in a temporary profile containing the existing startup hooks. Interactive Codex displayed a file-write approval prompt and MuxRoost correctly alerted via screen detection. The hook marker was absent. To reproduce, start the shared Codex daemon from one tmux pane and run another interactive session in a second pane with the same Codex home. Submit a short prompt in each. Logging only the hook state and tmux target showed both sessions writing to the first pane. Both session-end events also targeted that pane. A stale daemon can target a previous socket. The original helper failed this check.
+
+After the fix, two live `codex --no-daemon` clients updated independent markers. A second shared-daemon turn left the first pane’s marker unchanged. A separate direct client emitted waiting → working → idle during an approved disposable write and cleared only its own marker on exit. The helper now skips writes and clears when it cannot match the nearest Codex process to the pane terminal. Shared-daemon sessions rely on screen detection. The macOS run above confirmed the same routing behavior.
+- Claude Code 2.1.358 with Haiku 5.5 requested approval for a disposable file. OpenCode 1.18.35 with `opencode-go/deepseek-v4.1-flash` requested permission to read it. Both emitted working → waiting → working → idle and completed after one-time approval. A separate Claude startup hook reported missing `mgrep`. The normal OpenCode configuration stalled during startup. The successful run used a temporary configuration retaining RTK and excluding other global plugins.
+- On Xvfb, the app sent input alerts for all three agents through notify-send to a private D-Bus service. Messages identified the agent, session and display name without exposing prompt or file contents. Simulated Open actions attached the expected sessions. See the latest regression results above for subsequent native checks.
+
 ## 0.4.0-preview.3 release checks
 
 Both preview 2 builds passed, but GitHub rejected the second platform upload after the release became immutable. Preview 3 requires both builds to pass and both archive checksums to match before publishing all four files together. Verify both downloads against their published checksums. Carry forward the manual checks in [#10](https://github.com/nathapp-io/muxroost/issues/10) and [#21](https://github.com/nathapp-io/muxroost/issues/21).

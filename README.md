@@ -2,11 +2,11 @@
 
 Monitor local and remote tmux sessions from a Linux or macOS desktop. Preview one pane live, attach in a terminal tab or your usual terminal, and keep watching other work from a compact pinned window.
 
-**0.4.0-preview.3** · [Published previews](https://github.com/nathapp-io/muxroost/releases) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
+**0.4.0** · [Stable release](https://github.com/nathapp-io/muxroost/releases/tag/v0.4.0) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
 
-## Install the preview
+## Install MuxRoost 0.4.0
 
-Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). Starting with preview 3, each release includes both Linux and macOS archives and their SHA-256 files. For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
+Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). Choose Linux x86_64 or macOS Apple silicon. For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
 
 ```sh
 sha256sum -c muxroost-Linux-x86_64.tar.gz.sha256
@@ -15,13 +15,15 @@ cd muxroost-Linux-x86_64
 sh install.sh
 ```
 
-Quit any old instance first. Open **MuxRoost** from Applications or run `~/.local/bin/muxroost`. The installer replaces the per-user MuxRoost executable, icon and launcher. No sudo is needed. To run without installing, use `./muxroost` in the extracted directory. Verify the version in Settings. Install tmux on each machine whose sessions you want to monitor, including this computer for local sessions. Linux requires OpenSSH, OpenGL, and the desktop's keyboard libraries including libxkbcommon-x11-0 for X11. For the 0.4 preview on Ubuntu 24.04, install GTK 3, Ayatana AppIndicator and the notification utility with `sudo apt install libgtk-3-0t64 libayatana-appindicator3-1 libnotify-bin`. GNOME also needs a panel extension that supports AppIndicator.
+Quit any old instance first. Open **MuxRoost** from Applications or run `~/.local/bin/muxroost`. The installer replaces the per-user MuxRoost executable, icon and launcher. No sudo is needed. To run without installing, use `./muxroost` in the extracted directory. Verify the version in Settings. Install tmux on each machine whose sessions you want to monitor, including this computer for local sessions. Linux requires OpenSSH, OpenGL, and the desktop's keyboard libraries including libxkbcommon-x11-0 for X11. On Ubuntu 24.04, install GTK 3, Ayatana AppIndicator and the notification utility with `sudo apt install libgtk-3-0t64 libayatana-appindicator3-1 libnotify-bin`. GNOME also needs a panel extension that supports AppIndicator.
 
-On macOS, check the corresponding checksum with `shasum -a 256 -c *.sha256`, expand the tarball and run `sh install.sh` from the package directory. The app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded previews. A local source build is also available.
+On macOS, check the corresponding checksum with `shasum -a 256 -c *.sha256`, expand the tarball and run `sh install.sh` from the package directory.
+
+**macOS Gatekeeper warning** — Both preview and stable builds use ad hoc signing. They lack a Developer ID signature and Apple notarization. Gatekeeper may block the downloaded app or report an unidentified developer. Keep your security settings enabled. You can also build locally from reviewed source.
 
 ## Daily use
 
-These instructions cover the source tree. Published preview artifacts may have earlier controls. Physical checks remain open for focus, display removal, fullscreen and recovery after minimize.
+These instructions cover version 0.4.0. See the [release checks](MASTER_PLAN.md) for platform coverage and limitations.
 
 1. Pick **SSH** or **Local**. Enter the host and optional username or choose a literal alias from the main SSH config. Verify the server fingerprint using OpenSSH in a terminal first. Background polling requires a login that works without prompts. Private keys and passwords stay with OpenSSH.
 2. Use **Socket and tmux path** for a named tmux server or custom executable. MuxRoost checks the normal PATH plus common system, Homebrew, Snap, Nix and user locations. If a session is missing, compare the account, socket and `command -v tmux` in your normal login.
@@ -105,11 +107,15 @@ Global shortcuts start off. When enabled, **Ctrl+Alt+M** toggles Mini and **Ctrl
 
 **Codex, Claude Code, nax and OpenCode** work without hooks. Start the agent in a monitored tmux pane. MuxRoost checks the foreground command and uses the last 12 nonblank lines of the visible screen to recognize busy indicators, questions, approvals, errors and idle prompts. Preview labels these estimates **detected**. A recognized `nax run` returning to its shell can also trigger a turn-ended alert. This says nothing about whether the run succeeded.
 
-**Background work** appears as a blue badge when an agent is ready for input but its visible footer reports outstanding work. Mini shows counts per session and totals across sessions. A linked tmux pane contributes once to the totals. Subagents, shells (including Codex background terminals) and other tasks have separate counts. Claude Code’s background wait count takes priority. MuxRoost ignores Claude’s agent switcher count because it includes finished agents. The detector also recognizes nax job summaries. A total with no breakdown appears as tasks. Working, input requests and recognizable failures take priority over the background badge.
+**Background work** appears as a blue badge when an agent is ready for input but its visible footer reports outstanding work. Mini shows counts per session and totals across sessions. A linked tmux pane contributes once to the totals. Subagents, shells (including Codex background terminals) and other tasks have separate counts. Claude Code’s background wait count takes priority. MuxRoost counts visible Claude subagent progress rows that show elapsed time and token usage. It ignores the switcher total because it includes finished agents. The detector also recognizes nax job summaries. A total with no breakdown appears as tasks. Working, input requests and recognizable failures take priority over the background badge.
 
 The detector reads visible text only. It never opens an agent’s task menu or runs slash commands. Hidden, cropped, translated or expired indicators can lead to missing or inaccurate counts. With automatic detection, a turn-ended alert waits while the pane still shows background work and can fire when it returns to idle.
 
 Detection runs on the tmux host with standard shell tools including `awk` and, for wrappers such as Bun and Node, `ps`. Polling returns status alongside the usual inventory. Screen text and process arguments stay on that host during detection. Opening a preview or terminal still requests its contents. Short turns, custom prompts, translated interfaces and unrecognized wrappers can produce missed or incorrect states. Existing pane events take priority, with one exception. If a matching agent reports idle while its footer still shows background work, MuxRoost waits for that work to clear before announcing a turn ending. Unrecognized screens fall back to tmux activity.
+
+For interactive Codex hooks, run `codex --no-daemon` in each tmux pane. Review the commands in `/hooks`. The [updated helper](integrations/README.md) skips events from a shared server with no matching terminal to prevent updates to another pane. Use automatic detection if your client lacks this flag.
+
+For OpenCode 2, replace the old plugin with the [updated adapter](integrations/v1/muxroost.mjs) saved as `~/.config/opencode/plugins/muxroost.js`. Start each pane with `opencode --standalone` or `opencode run --standalone`. The same adapter supports OpenCode 1.
 
 **Settings → Agent status and setup** provides the optional helper and example hooks for Codex, Claude Code and OpenCode. Review and merge them on each agent host. A pane with an explicit event shows its state and source in preview. **Settings → Notifications** lets you choose input requests, errors and turn endings, plus a per-host cooldown. Waiting and errors are selected by default. Turn endings are optional and do not imply success. Turn off **Quiet mode** to receive notifications. Session mute suppresses alerts for that session. An error can interrupt a waiting cooldown. Turn endings have a separate cooldown and cover explicit done events or a transition from working, background, waiting or error to idle for the same agent. Each poll chooses at most one eligible notification per host. A suppressed error or input request cannot hide an eligible turn ending. Initial samples, the first poll after a connection failure and repeated idle samples stay silent.
 
