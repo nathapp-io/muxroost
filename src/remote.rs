@@ -864,7 +864,7 @@ mod tests {
                 "background:nax-auto",
                 "background:codex-auto",
                 "background:claude-auto",
-                "background:claude-auto",
+                "idle:claude-auto",
                 "background:claude-auto",
                 "idle:claude-auto",
                 "idle:claude-auto",
@@ -895,7 +895,9 @@ mod tests {
                 "idle:codex-auto",
                 "idle:codex-auto",
                 "working:nax-run-auto",
-                "working:nax-run-auto"
+                "working:nax-run-auto",
+                "idle:claude-auto",
+                "idle:claude-567"
             ]
         );
         assert_eq!(panes[20].work.label(), "2 subagents · 1 shell");
@@ -907,7 +909,7 @@ mod tests {
         assert_eq!(panes[28].work.label(), "2 subagents · 4 tasks");
         assert_eq!(panes[29].work.label(), "2 subagents · 1 shell");
         assert_eq!(panes[30].work.label(), "1 subagent");
-        assert_eq!(panes[31].work.label(), "3 subagents");
+        assert_eq!(panes[31].work, Work::default());
         assert_eq!(panes[32].work.label(), "2 subagents");
         assert_eq!(panes[33].work, Work::default());
         assert_eq!(panes[34].work, Work::default());
@@ -920,6 +922,8 @@ mod tests {
         assert_eq!(panes[45].work.label(), "2 subagents · 1 shell");
         assert_eq!(panes[50].work.label(), "2 shells");
         assert_eq!(panes[51].work.label(), "2 subagents");
+        assert_eq!(panes[63].work, Work::default());
+        assert_eq!(panes[64].work, Work::default());
         assert_eq!(panes[4].source(), Some("nax"));
         assert_eq!(panes[7].status_source(), "Claude Code");
         assert_eq!(panes[0].status_source(), "Codex · detected");

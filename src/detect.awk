@@ -13,6 +13,9 @@ function work(line,    parts,k,j,t,count,job_count) {
             if (match(t, / \+[0-9]+$/)) job_count += substr(t, RSTART+2) + 0
             continue
         }
+        # Claude's switcher includes finished agents. A wrapped or padded
+        # "← 2 agents" can also arrive here as a bare count without the arrow.
+        if (agent == "claude" && t ~ /^[0-9]+ agents?$/) continue
         sub(/^running /, "", t)
         sub(/ in (the )?background$/, "", t)
         if (t ~ /^[0-9]+ tasks? running$/) sub(/ task/, " background task", t)
@@ -29,12 +32,8 @@ function work(line,    parts,k,j,t,count,job_count) {
     }
     if (job_count > jobs) jobs = job_count
 }
-# Claude's agent switcher counts the main thread too. Its specific wait
-# message appears above the input box, often well above the last four rows.
-# Scan bottom-up so that an older transcript line cannot override the footer.
-function claude_work(line, below,    count,suffix) {
-    # The switcher retains completed agents. Only trust a completion footer
-    # next to the input box, allowing an intervening update banner.
+# Scan bottom-up for explicit work reports near the input box.
+function claude_work(line, below,    suffix) {
     if (!completed && below ~ /^[[:space:]]*(──|--|❯|[^[:alnum:]]*update installed)/ &&
         match(line, /^[^[:alnum:]]+.+ for [0-9].* · done [0-9][0-9]?:[0-9][0-9]( [ap]m)?/)) {
         suffix = substr(line, RLENGTH + 1)
@@ -44,11 +43,6 @@ function claude_work(line, below,    count,suffix) {
             sub(/^ · /, "", suffix)
             completed_shells = suffix + 0
         }
-    }
-    if (!managed && match(line, /←[[:space:]]+[1-9][0-9]?[0-9]?[[:space:]]+agents?([[:space:]]|$)/)) {
-        count = substr(line, RSTART, RLENGTH)
-        sub(/^[^0-9]+/, "", count)
-        managed = count + 0
     }
     if (!pending && (below == "" || below ~ /^[[:space:]]*(──|--|❯)/) &&
         line ~ /^[^[:alnum:]]*waiting for [1-9][0-9]?[0-9]? background agents? to finish[^[:alnum:]]*$/) {
@@ -80,7 +74,8 @@ END {
         } else if (agent == "claude") {
             claude_work(s, i == 1 ? "" : lines[(n-i+1) % 12])
             if (!busy && s ~ /do you want to (proceed|allow|make this edit)|enter to select.*esc to cancel|enter to confirm.*esc to cancel|esc to cancel.*tab to amend|yes, allow once/) waiting = 1
-            if (i <= 5 && s ~ /^[[:space:]]*❯([[:space:]]|$)|\? for shortcuts|shift\+tab to cycle/) idle = 1
+            if (i <= 5 && s ~ /←[[:space:]]+[0-9]+ agents?([[:space:]]|$)/) switcher = 1
+            if ((i <= 5 || switcher) && s ~ /^[[:space:]]*❯([[:space:]]|$)|\? for shortcuts|shift\+tab to cycle/) idle = 1
         } else if (agent == "opencode") {
             if (s ~ /(^|[[:space:]])esc[[:space:]]+(again to )?interrupt[[:space:]]*$/) busy = 1
             if (!busy && (s ~ /^[^[:alnum:]]*(permission required|reject permission)[^[:alnum:]]*$/ ||
@@ -96,7 +91,6 @@ END {
     # The same shell count can appear in both the completion line and the footer.
     if (idle && completed_shells > shells) shells = completed_shells
     if (pending) agents = pending
-    else if (managed > 1 && !agents && !(completed && idle)) agents = managed - 1
     tasks -= agents + shells
     if (tasks < 0) tasks = 0
     tasks += jobs
