@@ -28,9 +28,12 @@ symbols = {
     "claude": ("#ff9966", ''.join(
         f'<path transform="rotate({i * 30 + 9})" d="M1.5 0H{9 if i % 2 == 0 else 7}"/>'
         for i in range(12))),
-    "opencode": ("#66c6ff", '<rect x="-7.5" y="-7.5" width="15" height="15" rx="2"/>'
-                 '<path stroke-width="4" d="M-3.5 2h7"/>'),
-    "nax": ("#bf9bff", '<path d="M-7 5l4-10 3 10 4-10 3 10"/>'),
+    "opencode": ("#eeeeee", '<path fill="#4b4b4b" stroke="none" d="M-4-2h8v8h-8Z"/>'
+                 '<rect x="-6" y="-8" width="12" height="16" stroke-width="4" stroke-linejoin="miter"/>'),
+    # https://www.nathapp.io/favicon.svg, centered in the notification badge.
+    "nax": ("#f8fafc", '<g transform="scale(.714286) translate(-16 -16)" stroke-linecap="round" stroke-width="2.8">'
+            '<rect x="2" y="2" width="28" height="28" rx="7" stroke-width="2.2" fill="#020617"/>'
+            '<path d="M8.5 11L13.5 16 8.5 21"/><path stroke="#22c55e" d="M16.5 17.5L19.5 20.5 24.5 12.5"/></g>'),
 }
 for agent, (color, symbol) in symbols.items():
     for suffix, rim in [("", "#363b43"), ("-attention", "#ffc16d")]:
