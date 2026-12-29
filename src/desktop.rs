@@ -1,6 +1,7 @@
 // Desktop integration runs on its own native event loop. Only labels, states
 // and opaque numeric targets cross the pipe, never commands or terminal text.
 use super::*;
+use crate::empty::plural;
 use std::{fmt::Write, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -66,7 +67,7 @@ impl Snapshot {
         } else {
             "Turn on quiet mode"
         };
-        view.menu = format!("{icon}\t{badge}\t-\t{} sessions · {working} working · {active} active · {background} background · {needs} alerts\tmini\tOpen Mini\tdashboard\tDashboard\trecover\tRecover window",rows.len());
+        view.menu = format!("{icon}\t{badge}\t-\t{} · {working} working · {active} active · {background} background · {}\tmini\tOpen Mini\tdashboard\tDashboard\trecover\tRecover window",plural(rows.len(), "session"),plural(needs, "alert"));
         for row in rows.iter().take(30) {
             let k = row.key;
             let s = &app.servers[k.host];
