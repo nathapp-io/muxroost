@@ -334,12 +334,12 @@ impl Tab {
         p: &Pane,
         ctx: egui::Context,
         runtime: tokio::runtime::Handle,
-    ) -> Option<Self> {
+    ) -> Result<Self, String> {
         let mut cmd = CommandBuilder::new(program(h));
         cmd.args(attach_args(h, h.embedded_attach(p)));
         let mut tab = Self::spawn(name, cmd, ctx)?;
         tab.scroll.connect(h, p, runtime);
-        Some(tab)
+        Ok(tab)
     }
 
     #[cfg(test)]
@@ -353,20 +353,30 @@ impl Tab {
         Self::spawn("fixture".into(), CommandBuilder::new("/bin/cat"), ctx).unwrap()
     }
 
-    fn spawn(name: String, mut cmd: CommandBuilder, ctx: egui::Context) -> Option<Self> {
+    fn spawn(name: String, mut cmd: CommandBuilder, ctx: egui::Context) -> Result<Self, String> {
+        // macOS sometimes refuses openpty when several threads call it at once.
+        static OPENING: Mutex<()> = Mutex::new(());
         let size = PtySize {
             rows: 24,
             cols: 80,
             pixel_width: 0,
             pixel_height: 0,
         };
-        let pair = native_pty_system().openpty(size).ok()?;
+        let pair = {
+            let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+            native_pty_system().openpty(size)
+        }
+        .map_err(|e| e.to_string())?;
         let (input, rx) = mpsc::sync_channel::<Vec<u8>>(32);
-        let (worker, control) = pty::Worker::new(pair.master, rx)?;
+        let (worker, control) =
+            pty::Worker::new(pair.master, rx).ok_or("The terminal could not be prepared.")?;
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         cmd.env("TERM", "xterm-256color");
-        let child = pair.slave.spawn_command(cmd).ok()?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| {
+            // Later lines can list every folder in PATH.
+            e.to_string().lines().next().unwrap_or_default().to_owned()
+        })?;
         drop(pair.slave);
         let screen = Arc::new(Mutex::new(osc::Parser::new(24, 80)));
         let view = screen.clone();
@@ -376,7 +386,7 @@ impl Tab {
         let reader_done = stopped.clone();
         let _worker =
             thread::spawn(move || worker.run(child, reader_done, reader_repaint, view, ctx));
-        Some(Self {
+        Ok(Self {
             name,
             paste: None,
             paste_error: None,
@@ -925,6 +935,22 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_cannot_start_reports_the_reason() {
+        let missing = CommandBuilder::new("/nonexistent/muxroost-fixture");
+        let error = Tab::spawn("fixture".into(), missing, egui::Context::default()).err();
+        assert!(error.unwrap().contains("muxroost-fixture"));
+        // A bare name searches PATH. Its folders stay out of the message.
+        let missing = CommandBuilder::new("muxroost-missing-fixture");
+        let error = Tab::spawn("fixture".into(), missing, egui::Context::default()).err();
+        let error = error.unwrap();
+        assert!(error.contains("muxroost-missing-fixture"));
+        assert!(
+            !error.contains("PATH") && !error.contains("/usr/bin"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn adapters_keep_the_same_guarded_destination_as_copy_attach() {
