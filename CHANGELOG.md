@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Let the session preview use all remaining height, and show it beside the list in wide windows. Drag the line between them to resize and double-click it to reset. Both sizes are saved.
+- Type with input methods for Chinese, Japanese, Korean and other languages in terminals. Only confirmed text is sent. Confirmed text with several lines is reviewed like a paste.
+- Show bold, italic, underlined and dim text in terminals.
 
 ## 0.4.1
 

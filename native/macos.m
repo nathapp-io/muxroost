@@ -215,3 +215,18 @@ int mux_notify(const char *body, const char *action, MuxClick click) {
         return 1;
     }
 }
+
+// With input methods enabled, macOS shows an accent menu instead of repeating
+// a held key. A terminal needs key repeat. This default stays in this process.
+void mux_enable_key_repeat(void) {
+    @autoreleasepool {
+        [NSUserDefaults.standardUserDefaults
+            registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
+    }
+}
+
+void mux_discard_marked_text(void) {
+    if (NSThread.isMainThread) {
+        [NSTextInputContext.currentInputContext discardMarkedText];
+    }
+}

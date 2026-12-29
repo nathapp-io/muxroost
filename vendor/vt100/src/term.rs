@@ -109,7 +109,7 @@ impl BufWrite for ClearAttrs {
 pub struct Attrs {
     fgcolor: Option<crate::attrs::Color>,
     bgcolor: Option<crate::attrs::Color>,
-    bold: Option<bool>,
+    intensity: Option<(bool, bool, bool)>,
     italic: Option<bool>,
     underline: Option<bool>,
     inverse: Option<bool>,
@@ -126,8 +126,8 @@ impl Attrs {
         self
     }
 
-    pub fn bold(mut self, bold: bool) -> Self {
-        self.bold = Some(bold);
+    pub fn intensity(mut self, clear: bool, bold: bool, dim: bool) -> Self {
+        self.intensity = Some((clear, bold, dim));
         self
     }
 
@@ -153,7 +153,7 @@ impl BufWrite for Attrs {
     fn write_buf(&self, buf: &mut Vec<u8>) {
         if self.fgcolor.is_none()
             && self.bgcolor.is_none()
-            && self.bold.is_none()
+            && self.intensity.is_none()
             && self.italic.is_none()
             && self.underline.is_none()
             && self.inverse.is_none()
@@ -227,11 +227,15 @@ impl BufWrite for Attrs {
             }
         }
 
-        if let Some(bold) = self.bold {
+        if let Some((clear, bold, dim)) = self.intensity {
+            if clear {
+                write_param!(22);
+            }
             if bold {
                 write_param!(1);
-            } else {
-                write_param!(22);
+            }
+            if dim {
+                write_param!(2);
             }
         }
 

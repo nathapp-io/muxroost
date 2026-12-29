@@ -1399,10 +1399,14 @@ impl Screen {
             match next_param!() {
                 &[0] => self.attrs = crate::attrs::Attrs::default(),
                 &[1] => self.attrs.set_bold(true),
+                &[2] => self.attrs.set_dim(true),
                 &[3] => self.attrs.set_italic(true),
                 &[4] => self.attrs.set_underline(true),
                 &[7] => self.attrs.set_inverse(true),
-                &[22] => self.attrs.set_bold(false),
+                &[22] => {
+                    self.attrs.set_bold(false);
+                    self.attrs.set_dim(false);
+                }
                 &[23] => self.attrs.set_italic(false),
                 &[24] => self.attrs.set_underline(false),
                 &[27] => self.attrs.set_inverse(false),
@@ -1456,6 +1460,19 @@ impl Screen {
                     self.attrs.bgcolor =
                         crate::attrs::Color::Idx(to_u8!(n) - 40);
                 }
+                // Underline color is not drawn. Skip its parameters, or they
+                // would be read as unrelated text attributes.
+                &[58] => match next_param!() {
+                    &[2] => {
+                        for _ in 0..3 {
+                            next_param!();
+                        }
+                    }
+                    &[5] => {
+                        next_param!();
+                    }
+                    _ => return,
+                },
                 &[48, 2, r, g, b] => {
                     self.attrs.bgcolor = crate::attrs::Color::Rgb(
                         to_u8!(r),

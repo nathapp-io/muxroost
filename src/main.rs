@@ -1209,6 +1209,14 @@ fn main() -> eframe::Result<()> {
         desktop::run_bridge();
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn mux_enable_key_repeat();
+        }
+        // SAFETY: called once on the main thread, before the window exists.
+        unsafe { mux_enable_key_repeat() };
+    }
     let pending = std::rc::Rc::new(std::cell::Cell::new(None));
     let window_geometry = pending.clone();
     eframe::run_native(
@@ -1249,6 +1257,8 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod text_tests;
 #[cfg(test)]
 mod trust_tests;
 #[cfg(test)]

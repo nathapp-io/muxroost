@@ -1,7 +1,9 @@
+mod compose;
 mod links;
 mod osc;
 mod pty;
 mod scrollback;
+mod style;
 use crate::remote::{Host, Pane};
 use eframe::egui::{self, Event, Key};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -15,6 +17,7 @@ use std::{
     },
     thread,
 };
+use style::Style;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -314,6 +317,9 @@ pub struct Tab {
     stopped: Arc<AtomicBool>,
     repaint_armed: Arc<AtomicBool>,
     paste: Option<String>,
+    // Text an input method is still composing. It never reaches the shell.
+    compose: String,
+    shown_pass: u64,
     paste_error: Option<&'static str>,
     scroll: scrollback::Scrollback,
     selection: Selection,
@@ -396,6 +402,8 @@ impl Tab {
         Ok(Self {
             name,
             paste: None,
+            compose: String::new(),
+            shown_pass: 0,
             paste_error: None,
             link: Default::default(),
             control,
@@ -411,6 +419,14 @@ impl Tab {
             selected_text: String::new(),
             copied_until: None,
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn process(&mut self, output: &[u8]) {
+        update_screen(&self.screen, |parser| parser.process(output));
+    }
+    #[cfg(test)]
+    pub(crate) fn read_history(&mut self, history: Vec<String>, offset: usize) {
+        self.scroll.read(history, offset);
     }
     #[cfg(test)]
     pub(crate) fn disconnect_for_test(&mut self) {
@@ -429,6 +445,7 @@ impl Tab {
         self.stopped.store(true, Ordering::Release);
         pty::wake(&self.control);
         self.paste = None;
+        self.compose.clear();
         self.paste_error = None;
         self.scroll = Default::default();
     }
@@ -456,6 +473,34 @@ impl Tab {
         } else {
             text.as_bytes().to_vec()
         }
+    }
+
+    // Text from outside the keyboard. Returns what may be sent now, or keeps it
+    // for review and reports what cannot be sent.
+    fn accept_text(&mut self, text: String, pasted: bool) -> Option<Vec<u8>> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.paste_error = if text.len() > 65536 {
+            Some("Paste exceeds 64 KiB. Split the text into smaller parts.")
+        } else if text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            Some("Paste blocked because the text contains control characters.")
+        } else {
+            None
+        };
+        if self.paste_error.is_some() {
+            return None;
+        }
+        if text.contains(['\n', '\t']) {
+            self.paste = Some(text);
+            return None;
+        }
+        Some(if pasted {
+            self.paste_bytes(&text)
+        } else {
+            text.into_bytes()
+        })
     }
 
     pub(crate) fn find(&self, ctx: &egui::Context) -> crate::find::Find {
@@ -557,6 +602,13 @@ impl Tab {
         actions: ClipboardActions,
     ) {
         self.live();
+        // A hidden terminal misses the end of a composition. Never resume one,
+        // because composing holds back every key.
+        let pass = ui.ctx().cumulative_pass_nr();
+        if pass > self.shown_pass + 1 {
+            self.compose.clear();
+        }
+        self.shown_pass = pass;
         let focused = active && ui.input(|i| i.focused);
         let ClipboardActions {
             copy_selection,
@@ -603,8 +655,13 @@ impl Tab {
             }
             reviewing = true;
         }
-        let font = egui::FontId::monospace(font_size);
-        let (cw, ch) = ui.fonts(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
+        let fonts = style::Fonts::new(ui.ctx(), font_size);
+        let (cw, ch) = ui.fonts(|f| {
+            (
+                f.glyph_width(&fonts.regular, 'M'),
+                f.row_height(&fonts.regular),
+            )
+        });
         let cols = (ui.available_width() / cw).clamp(10., 300.) as u16;
         let rows = (ui.available_height() / ch).clamp(3., 150.) as u16;
         let area = ui.available_rect_before_wrap();
@@ -669,15 +726,12 @@ impl Tab {
             for row in 0..rows {
                 for col in 0..cols {
                     if let Some(cell) = screen.cell(row, col) {
-                        let mut fg = color(cell.fgcolor(), egui::Color32::LIGHT_GRAY);
-                        let mut bg = color(cell.bgcolor(), egui::Color32::TRANSPARENT);
-                        if cell.inverse() {
-                            if bg == egui::Color32::TRANSPARENT {
-                                bg = egui::Color32::BLACK;
-                            }
-                            std::mem::swap(&mut fg, &mut bg);
-                        }
-                        styles.push((fg, bg));
+                        // The second half of a wide character looks like the first.
+                        let style = match styles.last() {
+                            Some(&first) if col > 0 && cell.is_wide_continuation() => first,
+                            _ => Style::of(cell),
+                        };
+                        styles.push(style);
                     }
                 }
             }
@@ -725,8 +779,8 @@ impl Tab {
             let width = usize::from(cols);
             if let Some(row) = styles.get(i * width..(i + 1) * width) {
                 let mut start = 0;
-                for run in row.chunk_by(|a, b| a.1 == b.1) {
-                    let bg = run[0].1;
+                for run in row.chunk_by(|a, b| a.bg == b.bg) {
+                    let bg = run[0].bg;
                     if bg != egui::Color32::TRANSPARENT {
                         painter.rect_filled(
                             egui::Rect::from_min_size(
@@ -751,52 +805,47 @@ impl Tab {
             }
             let mut col = 0;
             let mut start = 0;
-            let mut fg = egui::Color32::LIGHT_GRAY;
+            let mut style = Style::PLAIN;
             let mut run = String::new();
             for c in line.chars() {
                 let next = styles
                     .get(i * cols as usize + col)
-                    .map(|s| s.0)
-                    .unwrap_or(fg);
+                    .copied()
+                    .unwrap_or(style);
                 let width = c.width().unwrap_or(0);
                 // Fallback glyphs can have different advances. Anchor the
                 // following text to its terminal column, even for narrow symbols.
-                let separate = !c.is_ascii();
-                if !run.is_empty() && (next != fg || separate) {
-                    painter.text(
-                        origin + egui::vec2(start as f32 * cw, 0.),
-                        egui::Align2::LEFT_TOP,
-                        &run,
-                        font.clone(),
-                        fg,
-                    );
+                let separate = !c.is_ascii() || (next.bold && !fonts.bold_fits);
+                if !run.is_empty() && (next.text() != style.text() || separate) {
+                    let at = origin + egui::vec2(start as f32 * cw, 0.);
+                    fonts.draw(&painter, at, &run, style);
                     run.clear();
                 }
                 if run.is_empty() {
                     start = col;
-                    fg = next;
+                    style = next;
                 }
                 run.push(c);
                 col += width;
                 if separate {
-                    painter.text(
-                        origin + egui::vec2(start as f32 * cw, 0.),
-                        egui::Align2::LEFT_TOP,
-                        &run,
-                        font.clone(),
-                        fg,
-                    );
+                    let at = origin + egui::vec2(start as f32 * cw, 0.);
+                    fonts.draw(&painter, at, &run, style);
                     run.clear();
                 }
             }
             if !run.is_empty() {
-                painter.text(
-                    origin + egui::vec2(start as f32 * cw, 0.),
-                    egui::Align2::LEFT_TOP,
-                    run,
-                    font.clone(),
-                    fg,
-                );
+                let at = origin + egui::vec2(start as f32 * cw, 0.);
+                fonts.draw(&painter, at, &run, style);
+            }
+            if let Some(row) = styles.get(i * width..(i + 1) * width) {
+                let mut start = 0;
+                for run in row.chunk_by(|a, b| (a.underline, a.fg) == (b.underline, b.fg)) {
+                    if run[0].underline {
+                        let at = origin + egui::vec2(start as f32 * cw, 0.);
+                        style::underline(&painter, at, run.len() as f32 * cw, ch, run[0].fg);
+                    }
+                    start += run.len();
+                }
             }
         }
         if let Some(pos) = hover {
@@ -834,7 +883,30 @@ impl Tab {
                 (2., egui::Color32::LIGHT_GREEN),
             );
         }
-        if self.stopped() || !focused || reviewing {
+        // egui can run a frame twice. The second pass must not end a composition.
+        let repeated = ui.ctx().output(|o| o.num_completed_passes) > 0;
+        let accepts = focused && !self.stopped() && !reviewing;
+        if !accepts && !repeated && !self.compose.is_empty() {
+            self.compose.clear();
+            compose::cancel();
+        }
+        if accepts || (repeated && !self.compose.is_empty()) {
+            let row = if self.scroll.reading() { rows - 1 } else { r };
+            let at = compose::position(&self.compose, c, cols);
+            let cell = egui::Rect::from_min_size(
+                area.min + egui::vec2(at as f32 * cw, row as f32 * ch),
+                egui::vec2(cw, ch),
+            );
+            // This also tells the system that an input method may be used.
+            ui.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    rect: cell,
+                    cursor_rect: cell,
+                });
+            });
+            compose::draw(&painter, &fonts, cell, &self.compose);
+        }
+        if !accepts {
             return;
         }
         // winit normally delivers Ctrl(+Shift)+V or Cmd+V as Event::Paste.
@@ -842,30 +914,40 @@ impl Tab {
         let events = ui.input(|i| i.events.clone());
         let received = events.iter().any(|e| matches!(e, Event::Paste(_)));
         for e in events {
+            let composing = !self.compose.is_empty();
             let bytes = match e {
-                Event::Text(t) => t.into_bytes(),
-                Event::Paste(t) => {
-                    let text = t.replace("\r\n", "\n").replace('\r', "\n");
-                    self.paste_error = if text.len() > 65536 {
-                        Some("Paste exceeds 64 KiB. Split the text into smaller parts.")
-                    } else if text
-                        .chars()
-                        .any(|c| c.is_control() && c != '\n' && c != '\t')
-                    {
-                        Some("Paste blocked because the text contains control characters.")
-                    } else {
-                        None
-                    };
-                    if self.paste_error.is_some() {
+                Event::Ime(event) => {
+                    let Some(text) = compose::update(&mut self.compose, event) else {
+                        if !self.compose.is_empty() {
+                            self.scroll.live();
+                        }
                         ui.ctx().request_repaint();
                         continue;
-                    }
-                    if text.contains(['\n', '\t']) {
-                        self.paste = Some(text);
+                    };
+                    // Dictation can commit several lines. Review them like a paste.
+                    let Some(bytes) = self.accept_text(text, false) else {
                         ui.ctx().request_repaint();
-                        break;
-                    }
-                    self.paste_bytes(&text)
+                        if self.paste.is_some() {
+                            break;
+                        }
+                        continue;
+                    };
+                    bytes
+                }
+                // These belong to the input method until it finishes.
+                Event::Text(_) | Event::Key { .. } | Event::Cut | Event::Copy if composing => {
+                    continue
+                }
+                Event::Text(t) => t.into_bytes(),
+                Event::Paste(t) => {
+                    let Some(bytes) = self.accept_text(t, true) else {
+                        ui.ctx().request_repaint();
+                        if self.paste.is_some() {
+                            break;
+                        }
+                        continue;
+                    };
+                    bytes
                 }
                 Event::Key {
                     key,

@@ -45,6 +45,12 @@ fn wheel_bytes(encoding: Encoding, col: u16, row: u16, steps: isize) -> Vec<u8> 
 }
 
 impl Scrollback {
+    #[cfg(test)]
+    pub(super) fn read(&mut self, history: Vec<String>, offset: usize) {
+        self.history = history;
+        self.offset = offset;
+    }
+
     pub(super) fn connect(&mut self, host: &Host, pane: &Pane, runtime: Handle) {
         self.source = Some(Source {
             host: host.clone(),

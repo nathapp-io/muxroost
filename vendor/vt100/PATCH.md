@@ -9,3 +9,10 @@ The deprecated u8::max_value() in screen.rs is also replaced with u8::MAX.
 Character insertion and downward row shifts clamp counts to the affected
 region and rotate existing storage. Test oversized counts and both edges
 of wide characters before replacing this patch.
+
+Dim text (SGR 2) is a separate attribute in `attrs.rs`. SGR 22 clears bold and
+dim together, so formatted output restates the one that stays. Recheck
+`dim_and_bold_share_a_reset` before replacing this patch.
+
+Underline color (SGR 58) is skipped with its parameters. Recheck
+`underline_colour_does_not_change_the_text`.
