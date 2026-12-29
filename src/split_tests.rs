@@ -2,10 +2,10 @@ use super::*;
 use egui::{Event, Pos2, Rect};
 use trust_tests::{app, pane, reply};
 
-struct Screen {
-    ctx: egui::Context,
-    app: App,
-    size: egui::Vec2,
+pub(crate) struct Screen {
+    pub ctx: egui::Context,
+    pub app: App,
+    pub size: egui::Vec2,
 }
 
 impl Screen {
@@ -29,7 +29,53 @@ impl Screen {
         screen
     }
 
-    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+    pub(crate) fn with(app: App, width: f32, height: f32) -> Self {
+        let mut screen = Self {
+            ctx: egui::Context::default(),
+            app,
+            size: egui::vec2(width, height),
+        };
+        theme::install(&screen.ctx);
+        for _ in 0..3 {
+            screen.frame(vec![]);
+        }
+        screen
+    }
+
+    // Every visible piece of text with its place, in painting order.
+    pub(crate) fn texts(&mut self) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2()).intersect(clip);
+                    if rect.is_positive() {
+                        // Shortened text is painted, not the original.
+                        let shown = t.galley.rows.iter().map(|r| r.text()).collect();
+                        out.push((shown, rect));
+                    }
+                }
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, clip, out)),
+                _ => {}
+            }
+        }
+        let screen = Rect::from_min_size(Pos2::ZERO, self.size);
+        let mut out = vec![];
+        for s in self.frame(vec![]).shapes {
+            walk(&s.shape, s.clip_rect.intersect(screen), &mut out);
+        }
+        out
+    }
+
+    pub(crate) fn click(&mut self, pos: Pos2) {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.button(pos, true);
+        self.button(pos, false);
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+    }
+
+    pub(crate) fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             events,
@@ -41,7 +87,7 @@ impl Screen {
     }
 
     // Visible area of the painted text that contains `needle`.
-    fn visible(&mut self, needle: &str) -> Option<Rect> {
+    pub(crate) fn visible(&mut self, needle: &str) -> Option<Rect> {
         fn find(shape: &egui::Shape, needle: &str) -> Option<Rect> {
             match shape {
                 egui::Shape::Text(t) if t.galley.text().contains(needle) => {
@@ -88,7 +134,7 @@ impl Screen {
         panic!("no divider");
     }
 
-    fn button(&mut self, pos: Pos2, pressed: bool) {
+    pub(crate) fn button(&mut self, pos: Pos2, pressed: bool) {
         self.frame(vec![Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

@@ -1004,21 +1004,17 @@ impl App {
         } else {
             text.clone()
         };
-        title_painter.text(
-            center - vec2(0., if dense || details.is_empty() { 0. } else { 9. }),
-            egui::Align2::LEFT_CENTER,
-            &title,
-            egui::FontId::proportional(14.),
-            if stale { DIM } else { theme::INK },
-        );
+        let line = |painter: &egui::Painter, text: &str, size, color, y| {
+            let width = painter.clip_rect().right() - center.x;
+            let galley = theme::shortened(painter, text, size, color, width);
+            let at = center + vec2(0., y - galley.size().y / 2.);
+            painter.galley(at, galley, color);
+        };
+        let ink = if stale { DIM } else { theme::INK };
+        let y = if dense || details.is_empty() { 0. } else { -9. };
+        line(&title_painter, &title, 14., ink, y);
         if !dense {
-            text.text(
-                center + vec2(0., 9.),
-                egui::Align2::LEFT_CENTER,
-                &details,
-                egui::FontId::proportional(12.),
-                DIM,
-            );
+            line(&text, &details, 12., DIM, 9.);
         }
         status_badge(
             painter,
@@ -1050,12 +1046,12 @@ impl App {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
         });
         let shortcut = if index < 9 {
-            format!("{OPEN_MOD}+{} or ", index + 1)
+            format!(" or press {OPEN_MOD}+{}", index + 1)
         } else {
             String::new()
         };
         let button = button.on_hover_text(format!(
-            "{label}\nClick to preview · {shortcut}{OPEN_MOD}+click to open terminal"
+            "{label}\nClick{shortcut} to open · {OPEN_MOD}+click for the full window"
         ));
         button.clicked()
     }
@@ -1256,12 +1252,12 @@ impl App {
                                     let key = row.key;
                                     let pane = &row.panes[0];
                                     if ui.input(|i| i.modifiers.command) {
-                                        open = Some(key);
-                                    } else {
                                         self.home(None);
                                         self.preview_key = Some(key);
                                         self.watch(key.host, pane.clone());
                                         expand = true;
+                                    } else {
+                                        open = Some(key);
                                     }
                                 }
                             }

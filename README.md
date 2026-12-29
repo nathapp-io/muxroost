@@ -85,7 +85,7 @@ Choose **+ Add host** or select a host and click **Edit host** beside its name. 
 
 **Save host** stores the profile without initiating a connection. **Save and connect** also opens the host. **Connect once** leaves saved profiles unchanged. A change to the SSH destination or tmux socket saves a separate profile so existing tabs and protections stay with their original destination. Use **Settings → Saved profiles** to edit or forget old entries. Grouping does not enable automatic SSH connections. Forgetting a profile removes its saved tab and lock records. Protections for that host in the current workspace remain in effect.
 
-Use **Connect all** or **Disconnect all** under a saved group to act on its members. Connecting preserves already connected sessions. Disconnecting detaches embedded tabs for the group. Busy hosts and profiles with a different active tmux path are skipped. Saved profiles remain available.
+The sidebar lists connected and saved hosts together by group. Each line shows the connection state, alerts and session count. Click a saved host to connect it. Choose **Connect all** or **Disconnect all** in the **•••** menu beside a group to act on its members. Connecting preserves already connected sessions. Disconnecting detaches embedded tabs for the group. Busy hosts and profiles with a different active tmux path are skipped. Saved profiles remain available.
 
 ### Background monitoring in 0.4
 
@@ -121,7 +121,7 @@ For OpenCode 2, replace the old plugin with the [updated adapter](integrations/v
 
 ### Mini and recovery
 
-Click the **alerts** count to list the sessions that need attention now. Choose **Notification history** in the sidebar or Settings → Notifications for past events. History shows the newest 100 unmuted input requests, errors and turn endings observed since launch, even in quiet mode or when desktop notifications are disabled or cooling down. Linked panes contribute once per transition. **Open** returns to the original session if it is still connected. **Clear** removes all entries. History stays in memory and contains no terminal output or typed input.
+Click the **alerts** count to list the sessions that need attention now. Choose **History** in the sidebar or **Settings → Notifications → Notification history** for past events. History shows the newest 100 unmuted input requests, errors and turn endings observed since launch, even in quiet mode or when desktop notifications are disabled or cooling down. Linked panes contribute once per transition. **Open** returns to the original session if it is still connected. **Clear** removes all entries. History stays in memory and contains no terminal output or typed input.
 
 Choose **Mini** in the toolbar to monitor all sessions. Unmuted waiting and error sessions appear first under **Needs attention**, with their host names. Mini groups the remaining sessions by host. Pinned sessions lead within each group.
 
@@ -129,7 +129,7 @@ Click a host heading with a chevron to collapse or expand its sessions. Mini rem
 
 Mini fits the rows and host headings up to 80% of the available screen height. Scroll longer lists under the fixed summary. Resize the window vertically to save a preferred list height. Choose **Settings → Fit Mini height automatically** to reset it. Enable **Settings → Single-line Mini rows** for a denser list. The number next to a status counts background items. Hover over a row for the breakdown.
 
-Hover over the expand and pin icons to see their shortcuts. The header counts unmuted waiting and error sessions. Drag the alert count to move Mini. Monitoring continues at a slower cadence and the session list does not forward terminal input. **Expand** or Escape returns to your workspace with surviving tabs. Clicking a Mini row opens its dashboard preview and clears filters. With Mini focused, press **Ctrl+1** through **Ctrl+9** to open the corresponding numbered session in a compact terminal inside Mini. **Ctrl+click** opens any row, including sessions beyond the first nine. Use Command on macOS. Existing terminal tabs are reused.
+Hover over the expand and pin icons to see their shortcuts. The header counts unmuted waiting and error sessions. Drag the alert count to move Mini. Monitoring continues at a slower cadence and the session list does not forward terminal input. **Expand** or Escape returns to your workspace with surviving tabs. Click a Mini row to open its terminal inside Mini. **Ctrl+click** opens its dashboard preview in the full window and clears filters. With Mini focused, press **Ctrl+1** through **Ctrl+9** to open the corresponding numbered session in a compact terminal inside Mini. Use Command on macOS. Existing terminal tabs are reused.
 
 Inside a compact terminal, use **Ctrl+1–9** (Command on macOS) to switch directly. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle forward and backward through Mini sessions, including those beyond nine. Use Control for cycling on both platforms. The header arrows work even when shortcut cycling is disabled. Cycling wraps and skips unavailable sessions. The list order stays fixed while you switch so incoming alerts cannot reassign numbers. Return to the list to refresh the order.
 

@@ -419,3 +419,55 @@ fn underline_colour_does_not_change_the_text() {
         assert_eq!(cell.fgcolor(), vt100::Color::Default);
     }
 }
+
+#[test]
+fn typing_never_reaches_the_shell_while_a_menu_is_open() {
+    // Session actions, the new tab menu, Split and a sidebar group.
+    for (label, nth) in [("•••", 1), ("+", 0), ("Split", 0), ("•••", 0)] {
+        let mut rig = Rig::new(b"$ ");
+        let host = rig.app.servers[0].host.clone();
+        rig.app.prefs.remember(&host);
+        rig.app.workspace.dashboard();
+        rig.app.workspace.open(rig.key);
+        rig.settle();
+        rig.sent();
+        let find = |rig: &mut Rig| {
+            let mut found: Vec<_> = rig
+                .frame(vec![])
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .collect();
+            found.sort_by(|a, b| a.x.total_cmp(&b.x));
+            found[nth]
+        };
+        let at = find(&mut rig);
+        for pressed in [true, false] {
+            rig.frame(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        rig.settle();
+        rig.sent();
+        rig.frame(vec![Event::Text("x".into()), key(K::Enter)]);
+        rig.frame(vec![commit("你"), Event::Paste("y".into())]);
+        assert_eq!(rig.sent(), "", "{label} {nth}");
+        // Escape closes the menu and does not reach the shell either.
+        rig.frame(vec![key(K::Escape)]);
+        rig.settle();
+        assert_eq!(rig.sent(), "", "{label} {nth}");
+        rig.frame(vec![Event::Text("z".into())]);
+        assert_eq!(rig.sent(), "z", "{label} {nth}");
+    }
+}

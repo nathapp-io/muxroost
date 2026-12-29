@@ -12,6 +12,7 @@ mod preferences;
 mod preview;
 mod remote;
 mod sessions;
+mod sidebar;
 mod split;
 mod terminal;
 mod theme;
@@ -1255,6 +1256,8 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+#[cfg(test)]
+mod sidebar_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]

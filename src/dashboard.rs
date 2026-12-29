@@ -220,7 +220,7 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str) -> boo
     let title = ui.label(Text::new(label).strong());
     let r = Frame::new()
         .fill(BG)
-        .stroke(Stroke::new(1.0_f32, EDGE))
+        .stroke(Stroke::new(1.0_f32, theme::INPUT_EDGE))
         .corner_radius(7)
         .inner_margin(9)
         .show(ui, |ui| {
@@ -235,36 +235,6 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str) -> boo
         .inner
         .labelled_by(title.id);
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-}
-fn group_buttons(ui: &mut Ui) -> [egui::Response; 2] {
-    ui.scope(|ui| {
-        let gap = 6.;
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
-        ui.spacing_mut().interact_size.y = 32.;
-        let width = ui.available_width();
-        let inline = width >= 246.;
-        let size = vec2(if inline { (width - gap) / 2. } else { width }, 32.);
-        let controls = |ui: &mut Ui| {
-            let connect = egui::Button::new(Text::new("Connect all").size(13.).color(MINT))
-                .fill(Color::from_rgb(29, 54, 50))
-                .stroke(Stroke::new(1_f32, Color::from_rgb(48, 91, 81)))
-                .corner_radius(6);
-            let disconnect =
-                egui::Button::new(Text::new("Disconnect all").size(13.)).corner_radius(6);
-            [
-                ui.add_sized(size, connect)
-                    .on_hover_text("Connect saved hosts in this group"),
-                ui.add_sized(size, disconnect)
-                    .on_hover_text("Detach embedded tabs in this group. tmux jobs keep running."),
-            ]
-        };
-        if inline {
-            ui.horizontal(controls).inner
-        } else {
-            controls(ui)
-        }
-    })
-    .inner
 }
 
 fn toggle(set: &mut HashSet<u64>, id: u64) {
@@ -329,10 +299,10 @@ fn tab_status(key: Key, server: &Server, live: bool) -> &str {
         })
 }
 
-fn count(id: usize, s: &Server) -> usize {
+pub(crate) fn count(id: usize, s: &Server) -> usize {
     sessions::inventory(id, s).unique
 }
-fn attention(id: usize, s: &Server) -> usize {
+pub(crate) fn attention(id: usize, s: &Server) -> usize {
     sessions::inventory(id, s).attention
 }
 
@@ -366,7 +336,7 @@ impl Scope {
         self != Self::All || !filter.trim().is_empty()
     }
 
-    fn count(self, id: usize, s: &Server) -> usize {
+    pub(crate) fn count(self, id: usize, s: &Server) -> usize {
         sessions::inventory(id, s)
             .rows
             .iter()
@@ -593,101 +563,6 @@ impl App {
         self.filter.clear();
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        for (scope, label) in [
-            (Scope::All, "All sessions"),
-            (Scope::Attention, "Needs attention"),
-            (Scope::Pinned, "Pinned"),
-        ] {
-            let count: usize = self
-                .servers
-                .iter()
-                .enumerate()
-                .map(|(id, s)| scope.count(id, s))
-                .sum();
-            if ui
-                .selectable_label(
-                    self.scope == scope && !self.adding && !self.settings,
-                    format!("{label} · {count}"),
-                )
-                .clicked()
-            {
-                self.home(None);
-                self.scope = scope;
-            }
-        }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(Text::new("HOSTS").small().strong().color(DIM));
-            if ui.button("+ Add host").clicked() {
-                self.home(None);
-                self.watch = None;
-                self.adding = true;
-                self.form = Form::default();
-                self.aliases = connect::aliases();
-            }
-        });
-        ui.separator();
-        let mut choose = None;
-        for (id, s) in self.servers.iter().enumerate() {
-            ui.push_id(id, |ui| {
-                if ui
-                    .selectable_label(
-                        self.scope == Scope::Host(id) && !self.adding && !self.settings,
-                        format!(
-                            "{} · {}",
-                            self.prefs.host_label(&s.host),
-                            Scope::Host(id).count(id, s)
-                        ),
-                    )
-                    .on_hover_text(s.host.label())
-                    .clicked()
-                {
-                    choose = Some(id);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        tone(&s.status),
-                        if s.status == "No server" {
-                            "Empty"
-                        } else {
-                            &s.status
-                        },
-                    );
-                    if s.online() {
-                        ui.label(plural(count(id, s), "pane"));
-                    }
-                    if attention(id, s) > 0 {
-                        ui.colored_label(GOLD, plural(attention(id, s), "alert"));
-                    }
-                });
-                ui.add_space(5.);
-            });
-        }
-        if let Some(id) = choose {
-            self.home(Some(id));
-        }
-        if !self.prefs.saved.is_empty() {
-            ui.separator();
-            ui.label(Text::new("SAVED").small().strong().color(DIM));
-            self.saved_list(ui);
-        }
-        ui.separator();
-        if ui.button("Notification history").clicked() {
-            self.dialog = Some(Dialog::History);
-            self.host_drawer = false;
-        }
-        ui.checkbox(&mut self.prefs.quiet, "Quiet mode");
-        if ui.button("Settings").clicked() {
-            self.workspace.dashboard();
-            self.settings = true;
-            self.host_drawer = false;
-        }
-        if ui.button("Quit").clicked() {
-            ui.ctx().send_viewport_cmd(Win::Close);
-        }
-    }
-
     fn connect_form(&mut self, ui: &mut Ui) {
         ui.set_max_width(ui.available_width().min(620.));
         card().show(ui, |ui| {
@@ -804,108 +679,7 @@ impl App {
         ui.weak("Save host stores this profile without connecting. Connect once leaves saved profiles unchanged.");
         if self.servers.is_empty() && !self.prefs.saved.is_empty() {
             ui.separator();
-            self.saved_list(ui);
-        }
-    }
-
-    fn group_action(&mut self, hosts: &[Host], connect: bool) {
-        let mut changed = 0;
-        let mut skipped = 0;
-        for host in hosts {
-            if !self.prefs.saved.contains(host) {
-                continue;
-            }
-            let id = self
-                .servers
-                .iter()
-                .position(|s| s.host.same_destination(host));
-            if let Some(id) = id {
-                let server = &self.servers[id];
-                if server.host != *host || server.busy {
-                    skipped += 1;
-                    continue;
-                }
-                if connect {
-                    if server.online() || server.pending.is_some() {
-                        continue;
-                    }
-                    let server = &mut self.servers[id];
-                    server.paused = false;
-                    server.status = "Connecting".into();
-                    server.next = Instant::now();
-                } else {
-                    if server.status == "Disconnected" {
-                        continue;
-                    }
-                    self.disconnect(id);
-                }
-            } else if connect {
-                self.add(host.clone(), false);
-                if !self.servers.iter().any(|s| s.host == *host) {
-                    skipped += 1;
-                    continue;
-                }
-            } else {
-                continue;
-            }
-            changed += 1;
-        }
-        self.home(None);
-        self.notice.info(format!(
-            "{} {changed} hosts · {skipped} skipped (busy or different profile)",
-            if connect {
-                "Connecting to"
-            } else {
-                "Disconnected"
-            }
-        ));
-    }
-
-    fn saved_list(&mut self, ui: &mut Ui) {
-        let mut group_action = None;
-        let mut selected = None;
-        for (group, hosts) in self.prefs.grouped_saved() {
-            let name = if group.is_empty() { "Ungrouped" } else { group };
-            egui::CollapsingHeader::new(format!("{name} ({})", hosts.len()))
-                .id_salt(("saved-group", group))
-                .default_open(true)
-                .show(ui, |ui| {
-                    let [connect, disconnect] = group_buttons(ui);
-                    if connect.clicked() || disconnect.clicked() {
-                        group_action = Some((
-                            hosts.iter().copied().cloned().collect::<Vec<_>>(),
-                            connect.clicked(),
-                        ));
-                    }
-                    for host in hosts {
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 32.],
-                                egui::Button::new(self.prefs.host_label(host)).truncate(),
-                            )
-                            .on_hover_text(format!("Open or connect to {}", host.label()))
-                            .clicked()
-                        {
-                            selected = Some(host.clone());
-                        }
-                    }
-                });
-        }
-        if let Some((hosts, connect)) = group_action {
-            self.group_action(&hosts, connect);
-            return;
-        }
-        if let Some(host) = selected {
-            if let Some(id) = self
-                .servers
-                .iter()
-                .position(|s| s.host == host && s.online())
-            {
-                self.home(Some(id));
-            } else {
-                self.home(None);
-                self.add(host, false);
-            }
+            self.host_list(ui);
         }
     }
 
@@ -1032,14 +806,14 @@ impl App {
                     ui.label(host.label());
                     let mut group = self.prefs.group(&host).to_owned();
                     ui.label("Group");
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut group)
-                                .hint_text("Ungrouped")
-                                .char_limit(48)
-                                .desired_width(150.),
-                        )
-                        .changed()
+                    if theme::text_input(
+                        ui,
+                        egui::TextEdit::singleline(&mut group)
+                            .hint_text("Ungrouped")
+                            .char_limit(48)
+                            .desired_width(150.),
+                    )
+                    .changed()
                     {
                         self.prefs.set_group(&host, group);
                     }
@@ -1651,7 +1425,8 @@ impl App {
             });
         let mut new_session = false;
         ui.horizontal_wrapped(|ui| {
-            let search = ui.add(
+            let search = theme::text_input(
+                ui,
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text("Search sessions and commands    /")
                     .desired_width(250.),
@@ -1737,7 +1512,7 @@ impl App {
                         });
                     }
                     ui.horizontal_wrapped(|ui|{
-                        let field = ui.add(egui::TextEdit::singleline(&mut self.name).id(egui::Id::new("new-session-name")).hint_text("Session name (optional)").desired_width(205.));
+                        let field = theme::text_input(ui, egui::TextEdit::singleline(&mut self.name).id(egui::Id::new("new-session-name")).hint_text("Session name (optional)").desired_width(205.));
                         if field.gained_focus(){field.scroll_to_me(None);}
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let cancel = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -2219,7 +1994,7 @@ impl App {
             ))
             .truncate(),
         );
-        let field = ui.text_edit_singleline(name);
+        let field = theme::text_input(ui, egui::TextEdit::singleline(name));
         let enter = !*focus && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if std::mem::take(focus) {
             field.request_focus();
@@ -2310,12 +2085,14 @@ impl App {
             || self.chooser_open
             || ctx.memory(|m| m.any_popup_open());
         let keyboard_before = other_keyboard_focus(ctx);
-        self.chooser_open = false;
+        let menu_open = std::mem::take(&mut self.chooser_open);
         let sidebar = theme::sidebar(ctx.screen_rect().width());
         if sidebar.is_some() {
             self.host_drawer = false;
         }
-        if self.host_drawer && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        // Escape closes an open menu before the drawer that holds it.
+        if self.host_drawer && !menu_open && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
             self.host_drawer = false;
         }
         let total: usize = self
@@ -2344,12 +2121,8 @@ impl App {
                         }
                         let width = ui.available_width();
                         let wide = width >= 660.;
-                        let info = format!(
-                            "MuxRoost v{} · {} · {}",
-                            env!("CARGO_PKG_VERSION"),
-                            plural(total, "pane"),
-                            plural(needs, "alert")
-                        );
+                        let info =
+                            format!("{} · {}", plural(total, "pane"), plural(needs, "alert"));
                         if wide
                             && ui
                                 .button(Text::new(plural(needs, "alert")).color(if needs > 0 {
@@ -2436,11 +2209,6 @@ impl App {
                         if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
                             ctx.send_viewport_cmd(Win::Minimized(true));
                         }
-                        ui.label(
-                            Text::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .small()
-                                .color(DIM),
-                        );
                     });
                 });
             if self.mini.is_some() {
@@ -2462,7 +2230,8 @@ impl App {
                         .stroke(Stroke::new(1_f32, EDGE)),
                 )
                 .show(ctx, |ui| {
-                    ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
+                    let height = ui.available_height();
+                    ScrollArea::vertical().show(ui, |ui| self.sidebar(ui, height));
                 });
         }
         egui::CentralPanel::default()
@@ -2513,18 +2282,19 @@ impl App {
         if self.host_drawer {
             let mut open = true;
             let screen = ctx.screen_rect();
+            let height = (screen.height() - 72.).max(40.);
             egui::Window::new("Hosts")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .movable(false)
                 .fixed_pos(screen.min + vec2(8., 8.))
-                .default_width(220.)
+                .fixed_size(vec2(220., height))
                 .show(ctx, |ui| {
                     ui.set_max_width(220.);
                     ScrollArea::vertical()
-                        .max_height((screen.height() - 72.).max(40.))
-                        .show(ui, |ui| self.sidebar(ui));
+                        .max_height(height)
+                        .show(ui, |ui| self.sidebar(ui, height));
                 });
             self.host_drawer &= open;
         }
@@ -2676,40 +2446,6 @@ mod tests {
         assert_eq!(&terminal::args(&second, &pane)[..3], ["-p", "2222", "-tt"]);
         assert!(terminal::command(&second, &pane).starts_with("ssh -p 2222 -tt "));
         assert!(terminal::command(&original, &pane).starts_with("ssh -tt "));
-    }
-
-    #[test]
-    fn group_buttons_fit_sidebar_and_wide_form() {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        for width in [145., 178., 340.] {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(width, 400.),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default()
-                    .frame(Frame::NONE)
-                    .show(ctx, |ui| {
-                        let bounds = ui.available_rect_before_wrap();
-                        let [connect, disconnect] = group_buttons(ui);
-                        let (a, b) = (connect.rect, disconnect.rect);
-                        assert!((a.width() - b.width()).abs() < 1.);
-                        assert!(a.height() >= 31. && b.height() >= 31.);
-                        assert!(a.left() >= bounds.left() - 1. && b.right() <= bounds.right() + 1.);
-                        if width < 246. {
-                            assert_eq!(a.left(), b.left());
-                            assert!((b.top() - a.bottom() - 6.).abs() < 1.);
-                        } else {
-                            assert_eq!(a.top(), b.top());
-                            assert!(b.left() > a.right());
-                        }
-                    });
-            });
-        }
     }
 
     #[test]

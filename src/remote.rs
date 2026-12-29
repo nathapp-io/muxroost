@@ -441,6 +441,20 @@ impl Host {
             .flat_map(|port| ["-p".into(), port.to_string()])
     }
 
+    // The label in two parts, with what separates hosts of the same name last.
+    pub fn label_parts(&self) -> (String, String) {
+        let label = self.label();
+        let name = if self.local() {
+            "This computer"
+        } else {
+            &self.alias
+        };
+        match label.strip_prefix(name) {
+            Some(tail) => (name.to_owned(), tail.to_owned()),
+            None => (label, String::new()),
+        }
+    }
+
     pub fn label(&self) -> String {
         let name = if self.local() {
             "This computer".to_string()

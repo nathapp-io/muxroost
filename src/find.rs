@@ -76,7 +76,8 @@ impl Find {
         ui.horizontal_wrapped(|ui| {
             let previous = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter));
             let next = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-            let field = ui.add(
+            let field = crate::theme::text_input(
+                ui,
                 egui::TextEdit::singleline(&mut self.query)
                     .hint_text("Find exact text")
                     .desired_width((ui.available_width() - 210.).max(90.)),

@@ -5,6 +5,9 @@
 - Let the session preview use all remaining height, and show it beside the list in wide windows. Drag the line between them to resize and double-click it to reset. Both sizes are saved.
 - Type with input methods for Chinese, Japanese, Korean and other languages in terminals. Only confirmed text is sent. Confirmed text with several lines is reviewed like a paste.
 - Show bold, italic, underlined and dim text in terminals.
+- List connected and saved hosts once, on one line each, with their state in words. Group actions move to a menu, and History, Quiet mode, Settings and Quit stay visible.
+- Click a Mini row to open its terminal inside Mini. Ctrl+click (Command on macOS) now opens the preview in the full window.
+- Shorten long names in Mini with an ellipsis, make input borders easier to see and show the version only in Settings.
 
 ## 0.4.1
 

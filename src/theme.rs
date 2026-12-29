@@ -3,6 +3,8 @@ use super::egui::{self, pos2, vec2, Color32 as Color, Rect, Response, Stroke, Ui
 pub(crate) const BG: Color = Color::from_rgb(17, 20, 24);
 pub(crate) const CARD: Color = Color::from_rgb(23, 27, 33);
 pub(crate) const EDGE: Color = Color::from_rgb(43, 48, 56);
+// Input borders need more contrast than decorative edges.
+pub(crate) const INPUT_EDGE: Color = Color::from_rgb(104, 114, 129);
 pub(crate) const INK: Color = Color::from_rgb(239, 244, 250);
 pub(crate) const DIM: Color = Color::from_rgb(161, 172, 187);
 pub(crate) const MINT: Color = Color::from_rgb(102, 227, 190);
@@ -67,6 +69,35 @@ pub(crate) fn install(ctx: &egui::Context) {
             .text_styles
             .insert(egui::TextStyle::Small, egui::FontId::proportional(12.));
     });
+}
+
+pub(crate) fn text_input(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
+    let before = ui.visuals().widgets.clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_stroke.color = INPUT_EDGE;
+    widgets.hovered.bg_stroke.color = INPUT_EDGE;
+    let response = ui.add(edit);
+    ui.visuals_mut().widgets = before;
+    response
+}
+
+// One line of text that ends with "…" when it does not fit.
+pub(crate) fn shortened(
+    painter: &egui::Painter,
+    text: &str,
+    size: f32,
+    color: Color,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        egui::FontId::proportional(size),
+        color,
+    );
+    job.wrap.max_width = width.max(1.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    painter.layout_job(job)
 }
 
 pub(crate) fn window_icon() -> egui::IconData {
