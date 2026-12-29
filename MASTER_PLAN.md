@@ -15,6 +15,10 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#21](https://github.com/nathapp-io/muxroost/issues/21) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## 0.4.1 release checks
+
+0.4.1 contains [#36](https://github.com/nathapp-io/muxroost/pull/36) and [#40](https://github.com/nathapp-io/muxroost/pull/40). The regression test for #40 opens each terminal menu, types and pastes, and fails without the fix. On 29 December 2026 the app code also passed the disposable SSH and tmux run used for 0.4.0, with synthetic clicks and typing and no window. Native desktop checks waived for 0.4.0 remain open.
+
 ## 0.4.0 stable release scope
 
 On 28 December 2026 the maintainer waived three steps for this release. These checks remain unverified and do not block stable. This decision takes precedence over the earlier checklists below.
