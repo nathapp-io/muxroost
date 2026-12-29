@@ -1,8 +1,12 @@
 # MuxRoost changelog
 
-## Unreleased
+## 0.4.1
 
-- Stop typing and pasting from reaching the terminal while a session, tab or Split menu is open. This also affected 0.4.0.
+Update from 0.4.0 if you use embedded terminals.
+
+- Stop typing and pasting from reaching the terminal while a session, tab or Split menu is open. In 0.4.0 text and Enter could run in the shell behind an open menu.
+- Fit Mini to its session list, up to 80% of the screen height, and remember a height you set yourself. Settings can reset it and offers single-line rows.
+- Switch between sessions inside a Mini terminal with Ctrl+1–9 (Command on macOS), Ctrl+Tab, Ctrl+Shift+Tab or the header arrows.
 
 ## 0.4.0
 
