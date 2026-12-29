@@ -496,10 +496,10 @@ impl App {
         });
         ui.checkbox(
             &mut self.prefs.cycle_tabs,
-            "Ctrl+Tab switches to the next tab and Ctrl+Shift+Tab goes back",
+            "Ctrl+Tab and Ctrl+Shift+Tab cycle tabs or Mini sessions",
         );
         ui.weak(format!("{0}+Shift+{1} opens the new session form. {0}+Shift+{2} detaches the current tab. Shift+Tab goes to the terminal.", mini::OPEN_MOD, self.session_key(), self.close_key()));
-        ui.weak(format!("In Mini, {}+1–9 opens a terminal. Global shortcuts also work outside MuxRoost where supported.",mini::OPEN_MOD));
+        ui.weak(format!("In Mini, {}+1–9 opens or switches terminals. Global shortcuts also work outside MuxRoost where supported.",mini::OPEN_MOD));
         ui.separator();
     }
 }
