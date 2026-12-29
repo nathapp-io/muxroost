@@ -1103,7 +1103,10 @@ impl App {
     }
 
     fn terminal_chooser(&mut self, ui: &mut Ui, split: bool, compact: bool) {
+        // egui returns the menu contents only while it closes. Note it ourselves.
+        let mut open = false;
         let menu = ui.menu_button(if split { "Split" } else { "+" }, |ui| {
+            open = true;
             ui.set_max_width(280.);
             if compact {
                 self.terminal_chooser(ui, true, false);
@@ -1150,7 +1153,7 @@ impl App {
                 }
             });
         });
-        self.chooser_open |= menu.inner.is_some();
+        self.chooser_open |= open;
         menu.response.on_hover_text(if split {
             "Split with…"
         } else {
@@ -1476,7 +1479,9 @@ impl App {
     }
 
     fn session_actions(&mut self, ui: &mut Ui, key: Key) {
+        let mut open = false;
         let menu = ui.menu_button("•••", |ui| {
+            open = true;
             ui.spacing_mut().item_spacing.y = 3.;
             let id = key.host;
             let protected = self.protected(key);
@@ -1572,7 +1577,7 @@ impl App {
                 ui.close_menu();
             }
         });
-        self.chooser_open |= menu.inner.is_some();
+        self.chooser_open |= open;
         let label = match self.live_pane(key) {
             Some(pane) => format!("Actions for {}", pane.title),
             None => "Session actions".into(),

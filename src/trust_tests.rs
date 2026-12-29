@@ -469,3 +469,70 @@ fn a_new_notice_does_not_swallow_typing() {
     let _ = ctx.run(input, |ctx| app.render(ctx));
     assert_eq!(typed.try_recv().unwrap(), b"x");
 }
+
+#[test]
+fn typing_never_reaches_the_shell_while_a_menu_is_open() {
+    use egui::Event;
+    for label in ["•••", "+", "Split"] {
+        let mut app = app(false);
+        reply(&mut app, Ok(sample()));
+        let ctx = egui::Context::default();
+        let key = Key::of(0, &pane(1, ""));
+        let mut tab = Tab::test_client(ctx.clone());
+        let sent = tab.intercept_input();
+        app.tabs.insert(key, tab);
+        app.workspace.open(key);
+        let frame = |app: &mut App, events: Vec<Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+        };
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        let pos = position(&ctx, &mut app, label);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = Default::default();
+            frame(
+                &mut app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers,
+                    },
+                ],
+            );
+        }
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        frame(
+            &mut app,
+            vec![Event::Text("x".into()), Event::Paste("y".into())],
+        );
+        assert!(sent.try_recv().is_err(), "{label}");
+        // Close the menu. Typing works again and Escape was not sent.
+        frame(
+            &mut app,
+            vec![Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        frame(&mut app, vec![Event::Text("z".into())]);
+        assert_eq!(sent.try_recv().unwrap(), b"z", "{label}");
+        assert!(sent.try_recv().is_err(), "{label}");
+    }
+}

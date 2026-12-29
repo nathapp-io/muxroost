@@ -1,5 +1,9 @@
 # MuxRoost changelog
 
+## Unreleased
+
+- Stop typing and pasting from reaching the terminal while a session, tab or Split menu is open. This also affected 0.4.0.
+
 ## 0.4.0
 
 The first stable release supports Linux x86_64 and macOS 11 or later on Apple silicon and Intel. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.
