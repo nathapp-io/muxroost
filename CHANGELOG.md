@@ -1,5 +1,9 @@
 # MuxRoost changelog
 
+## Unreleased
+
+- Let the session preview use all remaining height, and show it beside the list in wide windows. Drag the line between them to resize and double-click it to reset. Both sizes are saved.
+
 ## 0.4.1
 
 Update from 0.4.0 if you use embedded terminals.

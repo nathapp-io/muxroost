@@ -9,8 +9,10 @@ mod lifecycle;
 mod mini;
 mod notice;
 mod preferences;
+mod preview;
 mod remote;
 mod sessions;
+mod split;
 mod terminal;
 mod theme;
 mod workspace;
@@ -1245,6 +1247,8 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod trust_tests;
 #[cfg(test)]

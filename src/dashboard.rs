@@ -52,13 +52,17 @@ fn columns(viewport: f32, width: f32) -> [f32; 5] {
 
 fn table_cells(
     ui: &mut Ui,
+    viewport: f32,
     prefs: &Preferences,
     row: Option<(&Row, &Server, bool)>,
     selected: bool,
 ) -> egui::Response {
-    let viewport = ui.ctx().screen_rect().width();
     let width = (ui.available_width() - 88.).max(1.);
-    let height = if row.is_none() { 36. } else { 54. };
+    let height = if row.is_none() {
+        split::HEADER
+    } else {
+        split::ROW
+    };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
     let painter = ui.painter();
     let background = if selected {
@@ -207,7 +211,7 @@ fn card() -> Frame {
         .fill(CARD)
         .stroke(Stroke::new(1.0_f32, EDGE))
 }
-fn primary(text: &str) -> egui::Button<'_> {
+pub(crate) fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(Text::new(text).color(BG).strong())
         .fill(MINT)
         .min_size(vec2(108., 36.))
@@ -268,7 +272,7 @@ fn toggle(set: &mut HashSet<u64>, id: u64) {
         set.insert(id);
     }
 }
-fn age(ctx: &egui::Context, time: Instant) -> String {
+pub(crate) fn age(ctx: &egui::Context, time: Instant) -> String {
     let n = time.elapsed().as_secs();
     if n < 5 {
         ctx.request_repaint_after(Duration::from_secs(5).saturating_sub(time.elapsed()));
@@ -1320,146 +1324,6 @@ impl App {
         });
     }
 
-    fn preview(&mut self, ui: &mut Ui, row: &Row) {
-        let id = row.key.host;
-        let mut index = self
-            .watch
-            .as_ref()
-            .filter(|watch| watch.id == id)
-            .and_then(|watch| row.panes.iter().position(|pane| pane.same(&watch.pane)))
-            .unwrap_or(0);
-        let host = self.prefs.host_label(&self.servers[id].host);
-        ui.horizontal_wrapped(|ui| {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width().min(260.), 36.),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(egui::Label::new(Text::new(&row.panes[index].title).strong()).truncate())
-                },
-            )
-            .inner
-            .on_hover_text(format!("{} / {}", host, row.panes[index].title));
-            let label = |pane: &Pane| format!("@{}  %{}", pane.window, pane.pane);
-            egui::ComboBox::from_id_salt(("panes", row.key))
-                .selected_text(label(&row.panes[index]))
-                .show_ui(ui, |ui| {
-                    for (i, pane) in row.panes.iter().enumerate() {
-                        ui.selectable_value(&mut index, i, label(pane))
-                            .on_hover_text(&pane.command);
-                    }
-                })
-                .response
-                .on_hover_text("Select window and pane");
-            let pane = &row.panes[index];
-            if !pane.state().is_empty() {
-                let stale = self.servers[id].stale();
-                ui.colored_label(
-                    if stale { DIM } else { tone(pane.state()) },
-                    format!("{} · {}", pane.status_source(), pane.state()),
-                );
-                if pane.work != Default::default() {
-                    ui.colored_label(tone("background"), pane.work.label());
-                }
-            } else {
-                ui.weak("No pane event")
-                    .on_hover_text("Settings → Agent status and setup");
-            }
-        });
-        let pane = &row.panes[index];
-        if !self
-            .watch
-            .as_ref()
-            .is_some_and(|w| w.id == id && pane.same(&w.pane))
-        {
-            self.watch(id, pane.clone());
-        }
-        let stale = self.servers[id].stale();
-        let Some(w) = self.watch.as_mut() else {
-            if stale {
-                ui.weak("No preview. This host is offline and the session was not open.");
-            }
-            return;
-        };
-        let mut open = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                if w.paused || w.failed || stale {
-                    GOLD
-                } else {
-                    MINT
-                },
-                if stale {
-                    "STALE"
-                } else if w.paused {
-                    "PAUSED"
-                } else if w.failed {
-                    "NOT UPDATING"
-                } else {
-                    "● LIVE"
-                },
-            );
-            if let Some(t) = w.at {
-                ui.label(age(ui.ctx(), t));
-            }
-            if ui
-                .add_enabled(
-                    !stale,
-                    egui::Button::new(if w.paused { "Resume" } else { "Pause" }),
-                )
-                .clicked()
-            {
-                w.paused = !w.paused;
-            }
-            if ui.button("Copy output").clicked() {
-                ui.ctx().copy_text(w.snapshot.clone());
-            }
-            if ui
-                .add_enabled(!stale, egui::Button::new("External"))
-                .clicked()
-                && terminal::external(
-                    &self.servers[id].host,
-                    pane,
-                    self.prefs
-                        .terminal_executable(self.launch_terminal.as_deref()),
-                    self.handoff_errors.0.clone(),
-                )
-                .is_err()
-            {
-                self.notice.error(terminal::HANDOFF_ERROR);
-            }
-            if ui.button("Copy attach").clicked() {
-                ui.ctx()
-                    .copy_text(terminal::command(&self.servers[id].host, pane));
-            }
-            open = ui
-                .add_enabled(!stale, primary("Open here"))
-                .on_hover_text("Enter opens the selected session")
-                .on_disabled_hover_text("Available when the host is back online")
-                .clicked();
-        });
-        Frame::new()
-            .fill(Color::from_rgb(11, 14, 18))
-            .inner_margin(8)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ScrollArea::both()
-                    .id_salt(("preview", w.token))
-                    .max_height(210.)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        let text = if w.at.is_none() && w.snapshot.is_empty() {
-                            "Reading pane…"
-                        } else {
-                            w.snapshot.as_str()
-                        };
-                        ui.add(egui::Label::new(Text::new(text).monospace()).selectable(true));
-                    });
-            });
-        if open {
-            self.open_tab(id, pane, ui.ctx());
-        }
-    }
-
     fn live_pane(&self, key: Key) -> Option<&Pane> {
         let s = self.servers.get(key.host)?;
         s.panes.iter().find(|p| Key::of(s.slot, p) == key)
@@ -1640,7 +1504,7 @@ impl App {
         }
     }
 
-    fn session_table(&mut self, ui: &mut Ui) {
+    fn session_table(&mut self, ui: &mut Ui, page: f32) {
         let query = self.filter.trim().to_lowercase();
         let mut rows: Vec<_> = self
             .servers
@@ -1678,15 +1542,25 @@ impl App {
         let mut open = (navigation.open
             && (navigation.rows != 0 || previous_selection == self.preview_key))
             .then(|| (selected.key.host, &selected.panes[0]));
-        ui.scope(|ui| {
+        let areas = split::show(ui, page, rows.len(), &mut self.prefs.split);
+        // Beside the preview the table is narrow. Keep the host and drop the
+        // command and activity, as in a small window.
+        let viewport = if areas.beside {
+            areas.list.width().max(511.)
+        } else {
+            ui.ctx().screen_rect().width()
+        };
+        {
+            let ui = &mut split::child(ui, "session-list", areas.list);
             ui.spacing_mut().item_spacing = vec2(4., 0.);
             ui.spacing_mut().button_padding.x = 8.;
             ui.horizontal(|ui| {
-                table_cells(ui, &self.prefs, None, false);
+                table_cells(ui, viewport, &self.prefs, None, false);
             });
-            let height = (ui.ctx().screen_rect().height() * 0.36).clamp(112., 432.);
+            let height = (areas.list.height() - split::HEADER).max(split::ROW);
             let mut scroll = ScrollArea::vertical()
                 .id_salt("sessions")
+                .auto_shrink([false, true])
                 .max_height(height);
             if navigation.rows != 0 {
                 let id = ui.make_persistent_id(egui::Id::new("sessions"));
@@ -1694,11 +1568,12 @@ impl App {
                     .unwrap_or_default()
                     .offset
                     .y;
-                let top = index as f32 * 54.;
-                scroll =
-                    scroll.vertical_scroll_offset(current.clamp((top + 54. - height).max(0.), top));
+                let top = index as f32 * split::ROW;
+                scroll = scroll.vertical_scroll_offset(
+                    current.clamp((top + split::ROW - height).max(0.), top),
+                );
             }
-            scroll.show_rows(ui, 54., rows.len(), |ui, range| {
+            scroll.show_rows(ui, split::ROW, rows.len(), |ui, range| {
                 for row in &rows[range] {
                     let key = row.key;
                     let pane = &row.panes[0];
@@ -1707,6 +1582,7 @@ impl App {
                             let protected = self.protected(key);
                             let response = table_cells(
                                 ui,
+                                viewport,
                                 &self.prefs,
                                 Some((row, &self.servers[key.host], protected)),
                                 self.preview_key == Some(key),
@@ -1741,15 +1617,15 @@ impl App {
                     });
                 }
             });
-        });
+        }
         if let Some((id, pane)) = open {
             self.open_tab(id, pane, ui.ctx());
         } else if let Some(row) = rows.iter().find(|r| Some(r.key) == self.preview_key) {
-            self.preview(ui, row);
+            self.preview(&mut split::child(ui, "session-preview", areas.preview), row);
         }
     }
 
-    fn dashboard(&mut self, ui: &mut Ui) {
+    fn dashboard(&mut self, ui: &mut Ui, page: f32) {
         if self.settings {
             self.settings(ui);
             return;
@@ -1906,7 +1782,7 @@ impl App {
         if let Some(id) = disconnect {
             self.disconnect(id);
         }
-        self.session_table(ui);
+        self.session_table(ui, page);
     }
 
     fn terminal_panes(
@@ -2628,9 +2504,10 @@ impl App {
                     self.terminal_panes(ui, layout, before, overlay, suppress_input);
                 } else {
                     ctx.memory_mut(|m| m.surrender_focus(terminal_id()));
+                    let page = ui.available_height();
                     ScrollArea::vertical()
                         .id_salt(("page", self.scope, self.adding, self.settings))
-                        .show(ui, |ui| self.dashboard(ui));
+                        .show(ui, |ui| self.dashboard(ui, page));
                 }
             });
         if self.host_drawer {

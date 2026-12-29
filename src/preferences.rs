@@ -86,6 +86,8 @@ pub struct Preferences {
     pub protect_new: bool,
     pub interval: u64,
     pub font_size: f32,
+    // Share of the dashboard given to the list, stacked and side by side.
+    pub split: [f32; 2],
     pub terminal: String,
 }
 
@@ -116,6 +118,7 @@ impl Default for Preferences {
             protect_new: false,
             interval: 3,
             font_size: 14.,
+            split: [0.38, 0.45],
             terminal: crate::connect::default_terminal(),
         }
     }
@@ -204,6 +207,12 @@ impl Preferences {
         prefs
     }
 
+    #[cfg(test)]
+    pub(crate) fn normalized(mut self) -> Self {
+        self.normalize();
+        self
+    }
+
     fn normalize(&mut self) {
         for (i, key) in self.shortcuts.iter().enumerate() {
             if !key.is_ascii_uppercase() || self.shortcuts[..i].contains(key) {
@@ -218,6 +227,13 @@ impl Preferences {
         } else {
             Self::default().font_size
         };
+        for (split, default) in self.split.iter_mut().zip(Self::default().split) {
+            *split = if split.is_finite() {
+                split.clamp(0.1, 0.9)
+            } else {
+                default
+            };
+        }
         self.notifications.cooldown = self.notifications.cooldown.clamp(1, 300);
         if self.terminal.trim().is_empty() {
             self.terminal = crate::connect::default_terminal();
