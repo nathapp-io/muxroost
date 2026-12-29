@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 export GITHUB_REPOSITORY=example/muxroost GITHUB_SHA=tested GITHUB_REF_NAME=v1.0.0-preview.3
 linux=muxroost-Linux-x86_64.tar.gz
-mac=muxroost-Darwin-arm64.tar.gz
+mac=muxroost-Darwin-universal.tar.gz
 
 # An immutable release must receive every asset in its single create command.
 cat > gh <<'MOCK'
@@ -55,6 +55,9 @@ for GITHUB_REF_NAME in v1.0.0-preview.3 v1.0.0; do
   package "$mac"
   reject
   package "$linux" "$mac" muxroost-Darwin-x86_64.tar.gz
+  reject
+  # A release for one kind of Mac must never be published by mistake.
+  package "$linux" muxroost-Darwin-arm64.tar.gz
   reject
   package "$linux" "$mac"
   HEAD_SHA=moved reject

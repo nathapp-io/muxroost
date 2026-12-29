@@ -83,6 +83,12 @@ jobs:
       - run: node tests/agent-events.mjs
       - run: sh tests/tmux.sh
       - run: cargo build --release --locked
+        if: runner.os == 'Linux'
+      - name: Build for Apple silicon and Intel
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          sh scripts/build-universal.sh
       - name: Exercise X11 focus, pinning and shortcuts on an isolated display
         if: runner.os == 'Linux'
         run: MUXROOST_TEST_XVFB=1 LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 timeout 60 dbus-run-session -- xvfb-run -a python3 -B tests/desktop.py target/release/muxroost
@@ -90,7 +96,7 @@ jobs:
         run: sh scripts/package.sh
       - name: Verify installed macOS bundle and ad hoc signature
         if: runner.os == 'macOS'
-        run: sh tests/package.sh
+        run: sh tests/package.sh --universal
       - name: Check installed Linux desktop against 30 disposable panes
         if: runner.os == 'Linux'
         run: LIBGL_ALWAYS_SOFTWARE=1 timeout 90 dbus-run-session -- xvfb-run -a sh tests/package.sh --desktop

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support Intel Macs. One universal macOS archive replaces the Apple silicon archive and requires macOS 11 or later.
 - Keep the last known sessions and alerts visible as stale when a host cannot be reached. Actions stay blocked until a poll succeeds.
 - Keep the last preview text when a capture fails and try again after the next successful poll.
 - Save stars and mutes for saved profiles and the default local host across restarts.

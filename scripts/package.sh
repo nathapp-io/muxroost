@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-name="muxroost-$(uname -s)-$(uname -m)"
+name=$(sh scripts/package-name.sh)
 mkdir -p dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -12,7 +12,7 @@ sed 's|src="assets/muxroost.svg"|src="muxroost.svg"|' README.md > "$dir/README.m
 sed -e 's|](mockups/|](https://github.com/nathapp-io/muxroost/blob/main/mockups/|g' \
     -e 's|](docs/|](https://github.com/nathapp-io/muxroost/blob/main/docs/|g' \
     MASTER_PLAN.md > "$dir/MASTER_PLAN.md"
-cp target/release/muxroost CHANGELOG.md example.toml scripts/install.sh assets/muxroost.svg "$dir/"
+cp "${CARGO_TARGET_DIR:-target}/release/muxroost" CHANGELOG.md example.toml scripts/install.sh assets/muxroost.svg "$dir/"
 cp vendor/vt100/LICENSE "$dir/vt100-LICENSE"
 # Package only the distributed adapters, excluding any local edits in extra files.
 mkdir -p "$dir/integrations/v1"
@@ -43,6 +43,7 @@ if test "$(uname -s)" = Darwin; then
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$numeric</string>
 <key>CFBundleVersion</key><string>$numeric</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
