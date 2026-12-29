@@ -6,6 +6,7 @@ mod find;
 mod fonts;
 mod lifecycle;
 mod mini;
+mod notice;
 mod preferences;
 mod remote;
 mod sessions;
@@ -50,6 +51,8 @@ struct Server {
     favorites: HashSet<u64>,
     changes: HashSet<u64>,
     last_seen: Option<Instant>,
+    // Set when the profile is forgotten, so its pins stay visible but unsaved.
+    forgotten: bool,
     epoch: u64,
     generation: u64,
     failures: u32,
@@ -84,10 +87,25 @@ impl Server {
             favorites: HashSet::new(),
             changes: HashSet::new(),
             last_seen: None,
+            forgotten: false,
         }
     }
     fn online(&self) -> bool {
         matches!(self.status.as_str(), "Online" | "No server")
+    }
+    // The last inventory outlives a failed poll for display only. Every
+    // action still requires online().
+    fn stale(&self) -> bool {
+        !self.online() && !self.panes.is_empty()
+    }
+    // Pins and mutes belong to one tmux server process.
+    fn adopt(&mut self, identity: Option<(u64, u64)>) {
+        if self.server_identity != identity {
+            self.favorites.clear();
+            self.muted.clear();
+            self.changes.clear();
+            self.server_identity = identity;
+        }
     }
     fn can_rename(&self, pane: &Pane, name: &str) -> bool {
         self.online()
@@ -133,26 +151,29 @@ impl Server {
         let generation = self.generation + 1;
         let slot = self.slot;
         let creation = self.creation.take();
+        let forgotten = self.forgotten;
         *self = Self::new(self.host.clone());
+        self.forgotten = forgotten;
         self.creation = creation;
         self.slot = slot;
         self.epoch = epoch;
         self.generation = generation;
     }
     fn receive(&mut self, rows: Vec<Pane>, quiet: bool) -> Option<alerts::Alert> {
+        if !self.online() {
+            // Nothing was observed during the outage. Start activity and
+            // timers again instead of comparing across the gap.
+            self.panes.clear();
+            self.history.clear();
+            self.timers.clear();
+        }
         sessions::update_history(self.slot, &self.panes, &rows, &mut self.history);
         let old: HashMap<_, _> = self.panes.iter().map(|p| (p.window, p.activity)).collect();
         let identity = rows.first().map(|p| (p.server, p.started));
-        if self.server_identity != identity {
-            self.favorites.clear();
-            self.muted.clear();
-            self.changes.clear();
-            self.server_identity = identity;
-        } else {
-            for p in &rows {
-                if old.get(&p.window).is_some_and(|v| *v != p.activity) {
-                    self.changes.insert(p.window);
-                }
+        self.adopt(identity);
+        for p in &rows {
+            if old.get(&p.window).is_some_and(|v| *v != p.activity) {
+                self.changes.insert(p.window);
             }
         }
         self.changes
@@ -232,6 +253,8 @@ struct Watch {
     snapshot: String,
     at: Option<Instant>,
     paused: bool,
+    // The last capture failed. Keep its text and try again after a good poll.
+    failed: bool,
     worker: Option<PreviewWorker>,
     token: u64,
 }
@@ -269,7 +292,7 @@ struct App {
     adding: bool,
     host_drawer: bool,
     settings: bool,
-    text: String,
+    notice: notice::Notice,
     mini: Option<mini::Desktop>,
     dashboard_monitor: Option<egui::Vec2>,
     mini_position: Option<(egui::Pos2, egui::Vec2)>,
@@ -314,6 +337,8 @@ impl App {
     }
 
     fn empty(prefs: Preferences, aliases: Vec<String>, text: String) -> Self {
+        let mut notice = notice::Notice::default();
+        notice.warn(text);
         let (tx, rx) = mpsc::channel();
         Self {
             bridge: None,
@@ -340,7 +365,7 @@ impl App {
             adding: true,
             host_drawer: false,
             settings: false,
-            text,
+            notice,
             mini: None,
             dashboard_monitor: None,
             mini_position: None,
@@ -375,13 +400,11 @@ impl App {
         }
         self.prefs.tabs = tabs;
         let locks = std::mem::take(&mut self.prefs.locks);
-        self.prefs.locks = locks
-            .into_iter()
-            .filter_map(|mut r| {
-                r.host = self.prefs.protection_host(&r.host)?;
-                Some(r)
-            })
-            .collect();
+        self.prefs.locks = self.prefs.allowed_records(locks);
+        let pins = std::mem::take(&mut self.prefs.pins);
+        self.prefs.pins = self.prefs.allowed_records(pins);
+        let mutes = std::mem::take(&mut self.prefs.mutes);
+        self.prefs.mutes = self.prefs.allowed_records(mutes);
         let creations = std::mem::take(&mut self.prefs.creations);
         self.prefs.creations = creations
             .into_iter()
@@ -425,6 +448,7 @@ impl App {
             .iter()
             .position(|s| s.host.same_destination(host))
         {
+            self.servers[id].forgotten = true;
             let w = &mut self.workspace;
             // A saved lock can still be awaiting the first good inventory.
             // Forget persistence without dropping protection in this workspace.
@@ -456,6 +480,9 @@ impl App {
         // prefs.tabs holds the original ordered placeholders, including those
         // now activated. Only append new tabs. Pending locks survive offline saves.
         let mut prefs = self.prefs.clone();
+        for id in 0..self.servers.len() {
+            self.save_marks(id, &mut prefs);
+        }
         prefs.expanded_on_launch = self.mini.as_ref().map(mini::Desktop::expanded);
         let w = &self.workspace;
         if prefs.restore_tabs {
@@ -496,9 +523,46 @@ impl App {
         prefs
     }
 
+    // Copy pins and mutes into preferences for hosts that may persist state.
+    fn save_marks(&self, id: usize, prefs: &mut Preferences) {
+        let s = &self.servers[id];
+        let Some((pid, started)) = s.server_identity else {
+            return;
+        };
+        if s.forgotten && !prefs.saved.contains(&s.host) {
+            return;
+        }
+        let Some(host) = prefs.protection_host(&s.host) else {
+            return;
+        };
+        for (marks, saved) in [
+            (&s.favorites, &mut prefs.pins),
+            (&s.muted, &mut prefs.mutes),
+        ] {
+            for &session in marks {
+                let record = SavedKey {
+                    host: host.clone(),
+                    pid,
+                    started,
+                    session,
+                };
+                if !saved.contains(&record) {
+                    saved.push(record);
+                }
+            }
+        }
+    }
+
+    // Resetting a host drops its live marks. Hand them to preferences first.
+    fn keep_marks(&mut self, id: usize) {
+        let mut prefs = std::mem::take(&mut self.prefs);
+        self.save_marks(id, &mut prefs);
+        self.prefs = prefs;
+    }
+
     fn add(&mut self, mut host: Host, save: bool) -> bool {
         if let Err(error) = host.validate() {
-            self.text = error;
+            self.notice.error(error);
             return false;
         }
         let id = if let Some(id) = self
@@ -508,11 +572,13 @@ impl App {
         {
             let server = &self.servers[id];
             if server.busy {
-                self.text = "A request is still running for this host.".into();
+                self.notice
+                    .warn("A request is still running for this host.");
                 return false;
             }
             if server.host != host && self.tabs.keys().any(|key| key.host == id) {
-                self.text = "Detach this host’s terminals before changing its tmux path.".into();
+                self.notice
+                    .warn("Detach this host’s terminals before changing its tmux path.");
                 return false;
             }
             // A different executable may reach the same server. Keep locks
@@ -528,6 +594,10 @@ impl App {
                     }
                 }
             }
+            if save {
+                self.prefs.remember_host(&host);
+            }
+            self.keep_marks(id);
             let server = &mut self.servers[id];
             server.reset();
             server.host = host.clone();
@@ -590,6 +660,7 @@ impl App {
     }
 
     fn disconnect(&mut self, id: usize) {
+        self.keep_marks(id);
         let s = &mut self.servers[id];
         s.reset();
         s.paused = true;
@@ -600,7 +671,7 @@ impl App {
                 self.detach(key);
             }
         }
-        self.text.clear();
+        self.notice.clear();
         if self.watch.as_ref().is_some_and(|w| w.id == id) {
             self.watch = None;
         }
@@ -619,18 +690,21 @@ impl App {
         let expected = s.panes.first().map(|pane| (pane.server, pane.started));
         if creating && (s.paused || !s.online() || (expected.is_none() && s.status != "No server"))
         {
-            self.text = "Refresh this host before creating a session.".into();
+            self.notice
+                .warn("Refresh this host before creating a session.");
             return;
         }
         if let Task::Create(Some(pane)) = &task {
             if s.paused || !s.online() || !s.panes.iter().any(|live| live.same(pane)) {
-                self.text = "Refresh this host before creating a window.".into();
+                self.notice
+                    .warn("Refresh this host before creating a window.");
                 return;
             }
         }
         if let Task::Rename(pane, name) = &task {
             if !s.can_rename(pane, name) {
-                self.text = "Rename cancelled. Refresh the host and check the session name.".into();
+                self.notice
+                    .warn("Rename cancelled. Refresh the host and check the session name.");
                 return;
             }
         }
@@ -728,12 +802,20 @@ impl App {
             snapshot: String::new(),
             at: None,
             paused: false,
+            failed: false,
             worker: None,
             token: self.serial,
         });
     }
 
     fn capture(&mut self) {
+        if let Some(w) = &mut self.watch {
+            let s = &self.servers[w.id];
+            if s.stale() && s.panes.iter().any(|p| p.same(&w.pane)) {
+                w.worker = None;
+                return;
+            }
+        }
         if self
             .watch
             .as_ref()
@@ -753,12 +835,13 @@ impl App {
             Ok(text) => {
                 w.snapshot.clone_from(text);
                 w.at = Some(reply.at);
+                w.failed = false;
                 self.servers[w.id].changes.remove(&w.pane.window);
             }
+            Err(_) if w.at.is_some() => w.failed = true,
             Err(e) => {
                 w.snapshot = format!("Preview unavailable. {}", e.lines().next().unwrap_or(""));
-                w.at = None;
-                w.paused = true;
+                w.failed = true;
             }
         }
     }
@@ -766,7 +849,7 @@ impl App {
     fn update_preview_worker(&mut self, ctx: &egui::Context, minimized: bool) {
         let visible = self.preview_visible(minimized);
         let Some(w) = self.watch.as_mut() else { return };
-        if w.paused || !visible {
+        if w.paused || !visible || self.servers[w.id].stale() {
             w.worker = None;
             return;
         }
@@ -826,8 +909,8 @@ impl App {
 
     fn sync(&mut self, ctx: &egui::Context) {
         self.check_resume(Instant::now(), SystemTime::now());
-        if self.text.is_empty() && self.handoff_errors.1.try_recv().is_ok() {
-            self.text = terminal::HANDOFF_ERROR.into();
+        if self.notice.is_empty() && self.handoff_errors.1.try_recv().is_ok() {
+            self.notice.error(terminal::HANDOFF_ERROR);
         }
         while let Ok(r) = self.rx.try_recv() {
             let s = &mut self.servers[r.id];
@@ -853,6 +936,27 @@ impl App {
                     }
                     let live: HashSet<_> =
                         rows.iter().map(|p| sessions::Key::of(r.id, p)).collect();
+                    // Restore saved marks before alerts see this sample, so a
+                    // muted session stays silent after a restart.
+                    let slot = s.slot;
+                    s.adopt(rows.first().map(|p| (p.server, p.started)));
+                    for (saved, marks) in [
+                        (&mut self.prefs.pins, &mut s.favorites),
+                        (&mut self.prefs.mutes, &mut s.muted),
+                    ] {
+                        saved.retain(|r| {
+                            if !s.host.same_destination(&r.host) {
+                                return true;
+                            }
+                            if live.contains(&r.key(slot)) {
+                                marks.insert(r.session);
+                                return false;
+                            }
+                            // A temporary override may reach another server.
+                            // It cannot invalidate the saved profile's marks.
+                            r.host != s.host
+                        });
+                    }
                     self.workspace
                         .protected
                         .retain(|key| key.host != r.id || live.contains(key));
@@ -896,6 +1000,10 @@ impl App {
                     }
                     s.alerts.policy = self.prefs.notifications;
                     let notification = s.receive(rows, self.prefs.quiet);
+                    if let Some(w) = self.watch.as_mut().filter(|w| w.id == r.id && w.failed) {
+                        w.failed = false;
+                        w.worker = None;
+                    }
                     for event in s.alerts.events.drain(..) {
                         self.notifications.push_front(alerts::Entry {
                             at: Instant::now(),
@@ -938,15 +1046,16 @@ impl App {
                     } else {
                         (s.failures + 1).min(5)
                     };
-                    s.inventory.get_mut().take();
-                    s.panes.clear();
                     // A failed poll is not evidence that a session ended. Retain
                     // mutes and cooldowns, but baseline the first recovered sample.
+                    // The last rows stay visible as stale until a poll succeeds.
                     s.alerts.reset_baseline();
                     s.changes.clear();
-                    s.history.clear();
                     s.timers.clear();
                     if reason == "No server" {
+                        s.inventory.get_mut().take();
+                        s.panes.clear();
+                        s.history.clear();
                         s.server_identity = None;
                         s.muted.clear();
                         s.favorites.clear();
@@ -971,10 +1080,11 @@ impl App {
                 .is_some_and(|w| w.id == r.id && !s.panes.iter().any(|p| p.same(&w.pane)))
             {
                 self.watch = None;
-                self.text = "Preview closed because the target changed or disconnected.".into();
+                self.notice
+                    .warn("Preview closed because the target changed or disconnected.");
             }
             if let Some(m) = message {
-                self.text = m;
+                self.notice.warn(m);
             }
             let delay = if s.failures > 0 {
                 (3u64 << s.failures).min(60)
@@ -1147,6 +1257,9 @@ fn main() -> eframe::Result<()> {
         }),
     )
 }
+
+#[cfg(test)]
+mod trust_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1402,7 +1515,7 @@ esac
         let requests = fs::read_to_string(root.join("requests")).unwrap();
         fs::remove_dir_all(root).unwrap();
         assert_eq!(requests, "new-session\nlist-panes\nlist-panes\n");
-        assert!(app.text.contains("Creation unconfirmed"));
+        assert!(app.notice.text().contains("Creation unconfirmed"));
         assert_eq!(app.servers[0].panes[0].title, "created");
         app.disconnect(0);
         app.start(0, Task::Create(None), &ctx);
@@ -1544,7 +1657,7 @@ esac
             app.workspace.protected,
             HashSet::from([other, first, second])
         );
-        assert!(app.text.contains("Creation unconfirmed"));
+        assert!(app.notice.text().contains("Creation unconfirmed"));
     }
 
     #[test]

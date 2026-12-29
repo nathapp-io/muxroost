@@ -35,14 +35,20 @@ impl Snapshot {
             .servers
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.online() && !s.paused)
+            .filter(|(_, s)| s.stale() || (s.online() && !s.paused))
             .flat_map(|(id, s)| sessions::rows(id, s, ""))
             .collect();
         rows.sort_by_key(|r| (!r.needs, !r.pinned));
         let needs = rows.iter().filter(|r| r.needs).count();
-        let working = rows.iter().filter(|r| r.state == "working").count();
-        let background = rows.iter().filter(|r| r.state == "background").count();
-        let active = rows.iter().filter(|r| r.state == "active").count();
+        // Stale rows keep their alerts. They are no evidence of current work.
+        let live = |state: &str| {
+            rows.iter()
+                .filter(|r| r.state == state && !app.servers[r.key.host].stale())
+                .count()
+        };
+        let working = live("working");
+        let background = live("background");
+        let active = live("active");
         let icon = if needs > 0 {
             "attention"
         } else if working + active + background > 0 {
@@ -73,6 +79,15 @@ impl Snapshot {
                 .map(|s| format!("{s} "))
                 .unwrap_or_default();
             let host = clean(&app.prefs.host_label(&s.host));
+            if s.stale() {
+                // Nothing can be attached until the host is back.
+                let _ = write!(
+                    view.menu,
+                    "\tdashboard\t{source}{} (stale) · {title} / {host}",
+                    row.state
+                );
+                continue;
+            }
             let _ = write!(
                 view.menu,
                 "\topen/{}/{}/{}/{}/{}\t{source}{} · {title} / {host}",
@@ -97,7 +112,7 @@ struct TrayInputs {
     tray: bool,
     shortcuts: Option<[char; 3]>,
     quiet: bool,
-    hosts: Vec<(usize, u64, String, View)>,
+    hosts: Vec<(usize, u64, bool, String, View)>,
 }
 
 struct View(std::rc::Rc<sessions::Inventory>);
@@ -117,11 +132,12 @@ impl TrayInputs {
                 .servers
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| app.prefs.tray && s.online() && !s.paused)
+                .filter(|(_, s)| app.prefs.tray && (s.stale() || (s.online() && !s.paused)))
                 .map(|(id, s)| {
                     (
                         id,
                         s.epoch,
+                        s.stale(),
                         app.prefs.host_label(&s.host),
                         View(sessions::inventory(id, s)),
                     )

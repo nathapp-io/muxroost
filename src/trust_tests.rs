@@ -1,0 +1,472 @@
+use super::*;
+use notice::Kind;
+use sessions::Key;
+
+fn host() -> Host {
+    Host {
+        alias: "fixture.invalid".into(),
+        port: None,
+        socket: None,
+        tmux_path: None,
+    }
+}
+
+fn pane(session: u64, event: &str) -> Pane {
+    Pane {
+        server: 42,
+        started: 53,
+        session,
+        window: session,
+        pane: session,
+        attached: false,
+        activity: 0,
+        title: format!("fixture-{session}"),
+        command: "sh".into(),
+        work: Default::default(),
+        event: event.into(),
+    }
+}
+
+fn reply(app: &mut App, rows: Result<Vec<Pane>, &str>) {
+    app.tx
+        .send(Reply {
+            id: 0,
+            generation: app.servers[0].generation,
+            rows: rows.map_err(Into::into),
+            message: None,
+            created: None,
+        })
+        .unwrap();
+    app.sync(&egui::Context::default());
+}
+
+fn app(save: bool) -> App {
+    let mut app = App::empty(Preferences::default(), vec![], String::new());
+    app.add(host(), save);
+    app
+}
+
+fn sample() -> Vec<Pane> {
+    vec![
+        pane(1, "waiting:claude-auto"),
+        Pane {
+            work: remote::Work {
+                shells: 2,
+                ..Default::default()
+            },
+            ..pane(2, "working:codex-auto")
+        },
+        pane(3, ""),
+        pane(4, ""),
+    ]
+}
+
+fn counts(app: &App) -> (usize, usize) {
+    let view = sessions::inventory(0, &app.servers[0]);
+    (view.rows.len(), view.attention)
+}
+
+#[test]
+fn failed_poll_keeps_the_last_inventory_and_blocks_actions() {
+    let mut app = app(false);
+    reply(&mut app, Ok(sample()));
+    assert_eq!(counts(&app), (4, 1));
+    let target = pane(1, "waiting:claude-auto");
+    let key = Key::of(0, &target);
+    assert!(app.kill_target(Some(key)).is_some());
+
+    reply(&mut app, Err("SSH timed out"));
+    assert!(app.servers[0].stale());
+    assert_eq!(counts(&app), (4, 1));
+    assert!(app.servers[0].timers.is_empty());
+    assert!(app.kill_target(Some(key)).is_none());
+    assert!(!app.can_preview(0, &target));
+    assert!(!app.servers[0].can_rename(&target, "other"));
+    let ctx = egui::Context::default();
+    assert!(app.ensure_terminal(0, &target, &ctx).is_none());
+    assert!(app.tabs.is_empty());
+    for task in [
+        Task::Create(None),
+        Task::NewSession("new".into()),
+        Task::Create(Some(target.clone())),
+        Task::Rename(target.clone(), "other".into()),
+    ] {
+        app.start(0, task, &ctx);
+        assert!(app.servers[0].pending.is_none());
+    }
+
+    reply(&mut app, Ok(sample()));
+    assert!(!app.servers[0].stale());
+    assert_eq!(counts(&app), (4, 1));
+    // Only transitions seen while connected belong in history.
+    assert!(app.notifications.is_empty());
+    assert_eq!(sessions::activity(&app.servers[0], key), "watching");
+}
+
+#[test]
+fn recovery_does_not_report_changes_from_the_outage() {
+    let mut app = app(false);
+    reply(&mut app, Ok(vec![pane(1, "working:codex-auto")]));
+    reply(&mut app, Err("SSH connection failed"));
+    let mut changed = pane(1, "waiting:codex-auto");
+    changed.activity = 99;
+    reply(&mut app, Ok(vec![changed.clone()]));
+    assert!(app.notifications.is_empty());
+    assert!(app.servers[0].changes.is_empty());
+    assert_eq!(counts(&app), (1, 1));
+    // The timer restarts because the gap was not observed.
+    let since = app.servers[0].timers[&Key::of(0, &changed)].1;
+    assert!(since.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn empty_or_disconnected_hosts_do_not_keep_stale_rows() {
+    for disconnect in [false, true] {
+        let mut app = app(false);
+        reply(&mut app, Ok(sample()));
+        reply(&mut app, Err("SSH timed out"));
+        if disconnect {
+            app.disconnect(0);
+        } else {
+            reply(&mut app, Err("No server"));
+        }
+        assert_eq!(counts(&app), (0, 0));
+        assert!(!app.servers[0].stale());
+    }
+}
+
+#[test]
+fn preview_freezes_while_stale_and_resumes_after_recovery() {
+    let mut app = app(false);
+    let target = pane(1, "waiting:claude-auto");
+    reply(&mut app, Ok(vec![target.clone()]));
+    app.watch(0, target.clone());
+    let watch = app.watch.as_mut().unwrap();
+    watch.snapshot = "last output".into();
+    watch.at = Some(Instant::now());
+    // The capture can fail before the inventory poll notices the outage.
+    watch.failed = true;
+    reply(&mut app, Err("SSH timed out"));
+    app.scope = Scope::All;
+    let ctx = egui::Context::default();
+    app.update_preview_worker(&ctx, false);
+    let watch = app.watch.as_ref().unwrap();
+    assert_eq!(watch.snapshot, "last output");
+    assert!(watch.worker.is_none() && !watch.paused);
+
+    reply(&mut app, Ok(vec![target]));
+    let watch = app.watch.as_ref().unwrap();
+    assert!(!watch.failed && !watch.paused);
+    app.update_preview_worker(&ctx, false);
+    assert!(app.watch.as_ref().unwrap().worker.is_some());
+}
+
+#[test]
+fn saved_hosts_restore_pins_and_mutes_after_restart() {
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    app.servers[0].favorites.insert(2);
+    app.servers[0].muted.insert(1);
+    let text = toml::to_string(&app.snapshot()).unwrap();
+    assert!(!text.contains("fixture-1"));
+    for restarted_server in [false, true] {
+        let mut next = App::empty(toml::from_str(&text).unwrap(), vec![], String::new());
+        next.startup(vec![]);
+        next.add(host(), false);
+        // Saving before the first good poll must not lose the records.
+        assert_eq!(next.snapshot().pins.len(), 1);
+        let mut rows = sample();
+        if restarted_server {
+            rows.iter_mut().for_each(|p| p.started += 1);
+        }
+        reply(&mut next, Ok(rows));
+        assert_eq!(next.servers[0].favorites.contains(&2), !restarted_server);
+        assert_eq!(next.servers[0].muted.contains(&1), !restarted_server);
+        assert_eq!(next.snapshot().mutes.len(), usize::from(!restarted_server));
+    }
+}
+
+#[test]
+fn pins_survive_disconnect_only_for_saved_hosts_and_forget_removes_them() {
+    for saved in [true, false] {
+        let mut app = app(saved);
+        reply(&mut app, Ok(sample()));
+        app.servers[0].favorites.insert(2);
+        app.disconnect(0);
+        assert_eq!(app.snapshot().pins.len(), usize::from(saved));
+        reply(&mut app, Ok(sample()));
+        assert_eq!(app.servers[0].favorites.contains(&2), saved);
+        app.forget(&host());
+        assert!(app.snapshot().pins.is_empty());
+    }
+}
+
+#[test]
+fn unpinning_is_not_undone_by_the_next_poll_or_restart() {
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    app.servers[0].favorites.insert(2);
+    app.prefs = app.snapshot();
+    reply(&mut app, Ok(sample()));
+    app.servers[0].favorites.clear();
+    reply(&mut app, Ok(sample()));
+    assert!(app.servers[0].favorites.is_empty());
+    assert!(app.snapshot().pins.is_empty());
+}
+
+#[test]
+fn settings_saved_by_older_versions_still_load() {
+    let prefs: Preferences = toml::from_str("quiet = false").unwrap();
+    assert!(prefs.pins.is_empty() && prefs.mutes.is_empty() && !prefs.quiet);
+}
+
+fn painted(app: &mut App) -> String {
+    let ctx = egui::Context::default();
+    let mut text = String::new();
+    for _ in 0..3 {
+        text.clear();
+        let out = ctx.run(Default::default(), |ctx| app.render(ctx));
+        for shape in out.shapes {
+            collect(&shape.shape, &mut text);
+        }
+    }
+    text
+}
+
+fn collect(shape: &egui::Shape, out: &mut String) {
+    match shape {
+        egui::Shape::Text(t) => {
+            out.push_str(t.galley.text());
+            out.push('\n');
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn notices_are_visible_in_every_view() {
+    let mut app = app(false);
+    reply(&mut app, Ok(sample()));
+    app.notice.error("Cannot start terminal.");
+    assert_eq!(app.notice.kind(), Some(Kind::Error));
+    assert!(painted(&mut app).contains("Cannot start terminal."));
+    let key = Key::of(0, &pane(1, ""));
+    app.tabs
+        .insert(key, Tab::test_client(egui::Context::default()));
+    app.workspace.open(key);
+    assert!(painted(&mut app).contains("Cannot start terminal."));
+    app.workspace.dashboard();
+    app.resize(&egui::Context::default());
+    assert!(painted(&mut app).contains("Cannot start terminal."));
+    app.mini.as_mut().unwrap().terminal = Some(key);
+    assert!(painted(&mut app).contains("Cannot start terminal."));
+}
+
+#[test]
+fn stale_rows_are_labelled_in_both_lists() {
+    let mut app = app(false);
+    reply(&mut app, Ok(sample()));
+    assert!(!painted(&mut app).contains("stale"));
+    reply(&mut app, Err("SSH timed out"));
+    assert!(painted(&mut app).contains("stale · just now"));
+    app.resize(&egui::Context::default());
+    let mini = painted(&mut app);
+    assert!(mini.contains("stale · just now"));
+    assert!(mini.contains("1 alert · 0 active\n"));
+    // Row details keep the last known count. The header total does not.
+    assert_eq!(mini.matches("2 shells").count(), 1);
+}
+
+#[test]
+fn reconnect_is_offered_only_for_the_original_live_session() {
+    let mut app = app(false);
+    reply(&mut app, Ok(sample()));
+    let key = Key::of(0, &pane(1, ""));
+    let mut tab = Tab::test_client(egui::Context::default());
+    assert!(tab.live());
+    app.tabs.insert(key, tab);
+    app.workspace.open(key);
+    assert!(app.resume_label(key).is_none());
+    app.tabs.get_mut(&key).unwrap().disconnect_for_test();
+    assert!(app.resume_label(key).unwrap().1);
+    assert!(painted(&mut app).contains("Reconnect"));
+    reply(&mut app, Err("SSH timed out"));
+    assert!(!app.resume_label(key).unwrap().1);
+    // Another session with the same number after a tmux restart is not it.
+    let mut other = pane(1, "");
+    other.started += 1;
+    reply(&mut app, Ok(vec![other]));
+    assert_eq!(
+        app.resume_label(key),
+        Some(("Disconnected. The session has ended.", false))
+    );
+    app.reattach(key, &egui::Context::default());
+    assert!(!app.tabs.get_mut(&key).unwrap().live());
+}
+
+fn position(ctx: &egui::Context, app: &mut App, label: &str) -> egui::Pos2 {
+    fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label)),
+            _ => None,
+        }
+    }
+    let out = ctx.run(Default::default(), |ctx| app.render(ctx));
+    out.shapes
+        .iter()
+        .find_map(|s| find(&s.shape, label))
+        .unwrap()
+}
+
+#[test]
+fn reconnect_never_sends_earlier_or_same_frame_input() {
+    use egui::Event;
+    use std::os::unix::fs::PermissionsExt;
+    // Stands in for tmux and records every byte the new client receives.
+    let dir = std::env::temp_dir().join(format!("muxroost-reconnect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, log) = (dir.join("tmux"), dir.join("input"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nstty raw -echo\nexec cat >> '{}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut app = App::empty(Preferences::default(), vec![], String::new());
+    let mut local = host();
+    local.alias = ":local".into();
+    local.tmux_path = Some(script.to_str().unwrap().into());
+    app.add(local, false);
+    reply(&mut app, Ok(sample()));
+    let key = Key::of(0, &pane(1, ""));
+    let ctx = egui::Context::default();
+    app.tabs.insert(key, Tab::test_client(ctx.clone()));
+    app.workspace.open(key);
+    app.tabs.get_mut(&key).unwrap().disconnect_for_test();
+
+    let pos = position(&ctx, &mut app, "Reconnect");
+    let frame = |app: &mut App, events: Vec<Event>| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render(ctx));
+    };
+    let click = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut app, vec![Event::Text("old".into())]);
+    frame(&mut app, vec![Event::PointerMoved(pos), click(true)]);
+    frame(&mut app, vec![click(false), Event::Text("same".into())]);
+    assert_eq!(app.tabs[&key].name, "fixture-1");
+    assert_eq!(app.workspace.order, [key]);
+    assert_eq!(app.workspace.focus, Some(key));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut received = String::new();
+    while !received.contains("fresh") && Instant::now() < deadline {
+        // Sent only once the replacement is running and focused.
+        if log.exists() {
+            frame(&mut app, vec![Event::Text("fresh".into())]);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        received = std::fs::read_to_string(&log).unwrap_or_default();
+    }
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(received.contains("fresh"), "{received:?}");
+    assert!(!received.contains("old") && !received.contains("same"));
+}
+
+#[test]
+fn temporary_tmux_path_keeps_the_saved_profile_marks() {
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    app.servers[0].favorites.insert(2);
+    app.servers[0].muted.insert(1);
+    let mut other = host();
+    other.tmux_path = Some("/opt/other/tmux".into());
+    assert!(app.add(other, false));
+    let mut rows = sample();
+    rows.iter_mut().for_each(|p| p.started += 1);
+    reply(&mut app, Ok(rows));
+    assert!(app.servers[0].favorites.is_empty());
+    assert!(app.add(host(), false));
+    reply(&mut app, Ok(sample()));
+    assert!(app.servers[0].favorites.contains(&2));
+    assert!(app.servers[0].muted.contains(&1));
+    // The restored mute applies to this first sample.
+    assert_eq!(counts(&app), (4, 0));
+}
+
+#[test]
+fn saving_an_offline_host_keeps_its_marks() {
+    let mut app = app(false);
+    reply(&mut app, Ok(sample()));
+    app.servers[0].muted.insert(1);
+    reply(&mut app, Err("SSH timed out"));
+    assert!(app.add(host(), true));
+    reply(&mut app, Ok(sample()));
+    assert!(app.servers[0].muted.contains(&1));
+}
+
+#[test]
+fn a_failed_first_capture_is_retried_after_a_good_poll() {
+    let mut app = app(false);
+    let target = pane(1, "");
+    reply(&mut app, Ok(vec![target.clone()]));
+    app.watch(0, target.clone());
+    let (tx, latest) = tokio::sync::watch::channel(None);
+    app.watch.as_mut().unwrap().worker = Some(PreviewWorker {
+        latest,
+        job: app
+            .runtime
+            .spawn(std::future::pending::<()>())
+            .abort_handle(),
+    });
+    publish_preview(
+        &tx,
+        Capture {
+            at: Instant::now(),
+            text: Err("offline".into()),
+        },
+    );
+    app.capture();
+    let watch = app.watch.as_ref().unwrap();
+    assert!(watch.snapshot.starts_with("Preview unavailable"));
+    assert!(watch.failed && !watch.paused && watch.worker.is_some());
+    reply(&mut app, Ok(vec![target]));
+    let watch = app.watch.as_ref().unwrap();
+    assert!(!watch.failed && watch.worker.is_none());
+}
+
+#[test]
+fn a_new_notice_does_not_swallow_typing() {
+    let mut app = app(false);
+    reply(&mut app, Ok(sample()));
+    let key = Key::of(0, &pane(1, ""));
+    let ctx = egui::Context::default();
+    let mut tab = Tab::test_client(ctx.clone());
+    let typed = tab.intercept_input();
+    app.tabs.insert(key, tab);
+    app.workspace.open(key);
+    for _ in 0..4 {
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+    }
+    app.notice.warn("Something changed elsewhere.");
+    let input = egui::RawInput {
+        events: vec![egui::Event::Text("x".into())],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| app.render(ctx));
+    assert_eq!(typed.try_recv().unwrap(), b"x");
+}
