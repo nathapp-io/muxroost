@@ -1065,15 +1065,19 @@ impl App {
         }
         let key = Key::of(id, pane);
         if !self.tabs.get_mut(&key).is_some_and(Tab::live) {
-            let Some(tab) = Tab::open(
+            let tab = match Tab::open(
                 pane.title.clone(),
                 &self.servers[id].host,
                 pane,
                 ctx.clone(),
                 self.runtime.handle().clone(),
-            ) else {
-                self.notice.error("Cannot start terminal.");
-                return None;
+            ) {
+                Ok(tab) => tab,
+                Err(reason) => {
+                    self.notice
+                        .error(format!("Cannot start terminal. {reason}"));
+                    return None;
+                }
             };
             self.tabs.insert(key, tab);
         }
