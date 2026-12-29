@@ -373,7 +373,10 @@ impl Tab {
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         cmd.env("TERM", "xterm-256color");
-        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| {
+            // Later lines can list every folder in PATH.
+            e.to_string().lines().next().unwrap_or_default().to_owned()
+        })?;
         drop(pair.slave);
         let screen = Arc::new(Mutex::new(osc::Parser::new(24, 80)));
         let view = screen.clone();
@@ -938,6 +941,15 @@ mod tests {
         let missing = CommandBuilder::new("/nonexistent/muxroost-fixture");
         let error = Tab::spawn("fixture".into(), missing, egui::Context::default()).err();
         assert!(error.unwrap().contains("muxroost-fixture"));
+        // A bare name searches PATH. Its folders stay out of the message.
+        let missing = CommandBuilder::new("muxroost-missing-fixture");
+        let error = Tab::spawn("fixture".into(), missing, egui::Context::default()).err();
+        let error = error.unwrap();
+        assert!(error.contains("muxroost-missing-fixture"));
+        assert!(
+            !error.contains("PATH") && !error.contains("/usr/bin"),
+            "{error}"
+        );
     }
 
     #[test]
