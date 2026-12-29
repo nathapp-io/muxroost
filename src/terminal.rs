@@ -396,6 +396,10 @@ impl Tab {
         })
     }
     #[cfg(test)]
+    pub(crate) fn disconnect_for_test(&mut self) {
+        self.stop_input();
+    }
+    #[cfg(test)]
     pub(crate) fn grid_size(&self) -> (u16, u16) {
         (self.size.cols, self.size.rows)
     }
@@ -535,9 +539,7 @@ impl Tab {
         background_opacity: f32,
         actions: ClipboardActions,
     ) {
-        if !self.live() {
-            ui.label("Disconnected. Close this tab and attach again.");
-        }
+        self.live();
         let focused = active && ui.input(|i| i.focused);
         let ClipboardActions {
             copy_selection,

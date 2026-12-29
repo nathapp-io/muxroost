@@ -68,6 +68,8 @@ pub struct Preferences {
     pub reconnect: bool,
     pub tabs: Vec<SavedKey>,
     pub locks: Vec<SavedKey>,
+    pub pins: Vec<SavedKey>,
+    pub mutes: Vec<SavedKey>,
     pub creations: Vec<SavedCreation>,
     pub pinned: bool,
     pub expanded_on_launch: Option<([f32; 2], bool)>,
@@ -95,6 +97,8 @@ impl Default for Preferences {
             reconnect: false,
             tabs: vec![],
             locks: vec![],
+            pins: vec![],
+            mutes: vec![],
             creations: vec![],
             pinned: false,
             expanded_on_launch: None,
@@ -244,9 +248,25 @@ impl Preferences {
             })
     }
 
+    // Keep only records for hosts that may still persist state.
+    pub(crate) fn allowed_records(&self, records: Vec<SavedKey>) -> Vec<SavedKey> {
+        records
+            .into_iter()
+            .filter_map(|mut r| {
+                r.host = self.protection_host(&r.host)?;
+                Some(r)
+            })
+            .collect()
+    }
+
     pub(crate) fn remember_host(&mut self, host: &Host) {
         // A saved replacement must not discard locks still awaiting inventory.
-        for saved in &mut self.locks {
+        for saved in self
+            .locks
+            .iter_mut()
+            .chain(&mut self.pins)
+            .chain(&mut self.mutes)
+        {
             if host.same_destination(&saved.host) {
                 saved.host = host.clone();
             }
@@ -259,6 +279,8 @@ impl Preferences {
         self.saved.retain(|h| !replaced(h));
         self.tabs.retain(|r| !replaced(&r.host));
         self.locks.retain(|r| !replaced(&r.host));
+        self.pins.retain(|r| !replaced(&r.host));
+        self.mutes.retain(|r| !replaced(&r.host));
         if self.saved.contains(host) {
             return;
         }
@@ -272,6 +294,8 @@ impl Preferences {
         self.saved.retain(|h| h != host);
         self.tabs.retain(|r| &r.host != host);
         self.locks.retain(|r| &r.host != host);
+        self.pins.retain(|r| &r.host != host);
+        self.mutes.retain(|r| &r.host != host);
         self.creations.retain(|r| &r.host != host);
     }
 }

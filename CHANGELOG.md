@@ -1,5 +1,13 @@
 # MuxRoost changelog
 
+## Unreleased
+
+- Keep the last known sessions and alerts visible as stale when a host cannot be reached. Actions stay blocked until a poll succeeds.
+- Keep the last preview text when a capture fails and try again after the next successful poll.
+- Save stars and mutes for saved profiles and the default local host across restarts.
+- Add **Reconnect** to disconnected terminal tabs in the full workspace and Mini.
+- Show messages and errors in the terminal workspace and Mini as well as the dashboard.
+
 ## 0.4.0
 
 The first stable release supports Linux x86_64 and Apple silicon Macs. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.

@@ -113,7 +113,7 @@ impl<'a> MiniGroup<'a> {
             }
             let mut hint = format!("{name} · {}", server.status);
             if count > 0 {
-                let active = self.rows.iter().filter(|row| is_active(row)).count();
+                let active = self.rows.iter().filter(|row| live_active(app, row)).count();
                 hint.push_str(&format!(" · {active} active"));
             }
             if let Some(retry) = server.retry_status(Instant::now()) {
@@ -189,6 +189,11 @@ impl<'a> MiniGroup<'a> {
             },
         );
     }
+}
+
+// Same as is_active, but a stale row proves nothing about the present.
+fn live_active(app: &App, row: &sessions::Row) -> bool {
+    app.servers[row.key.host].online() && is_active(row)
 }
 
 fn is_active(row: &sessions::Row) -> bool {
@@ -277,8 +282,12 @@ fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
     }
 }
 
-fn status_badge(p: &egui::Painter, row: Rect, state: &str) {
-    let color = dashboard::tone(state);
+fn status_badge(p: &egui::Painter, row: Rect, state: &str, stale: bool) {
+    let color = if stale {
+        dashboard::tone(state).gamma_multiply(0.75)
+    } else {
+        dashboard::tone(state)
+    };
     let mut label = state.to_owned();
     if let Some(initial) = label.get_mut(..1) {
         initial.make_ascii_uppercase();
@@ -288,7 +297,8 @@ fn status_badge(p: &egui::Painter, row: Rect, state: &str) {
     let badge = Rect::from_center_size(center, vec2(text.size().x + 33., 23.));
     p.rect_filled(badge, 12, color.gamma_multiply(0.11));
     let dot = badge.left_center() + vec2(12., 0.);
-    if matches!(state, "working" | "waiting" | "background")
+    if !stale
+        && matches!(state, "working" | "waiting" | "background")
         && p.is_visible()
         && p.clip_rect().intersects(badge)
         && !p.ctx().input(|i| i.viewport().minimized == Some(true))
@@ -668,6 +678,7 @@ impl App {
             self.resize(ctx);
             return;
         }
+        self.mini_notice(ctx);
         let opacity = if self.prefs.pinned {
             f32::from(self.prefs.mini_opacity) / 100.
         } else {
@@ -686,11 +697,32 @@ impl App {
                             .iter()
                             .any(|e| matches!(e, egui::Event::WindowFocused(_)))
                     });
+                let resume = self.resume_label(key);
+                let reconnect = dashboard::resume_bar(ui, resume);
                 if let Some(tab) = self.tabs.get_mut(&key) {
                     tab.show_body(ui, active, self.prefs.font_size, opacity, actions);
                 } else {
                     ui.label("Terminal unavailable. Go back to the session list.");
                 }
+                if reconnect {
+                    self.reattach(key, ctx);
+                }
+            });
+    }
+
+    fn mini_notice(&mut self, ctx: &egui::Context) {
+        if self.notice.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::top("mini-notice")
+            .frame(
+                Frame::new()
+                    .fill(self.mini_background(CARD))
+                    .inner_margin(6),
+            )
+            .show(ctx, |ui| {
+                theme::toolbar_spacing(ui);
+                self.notice.show(ui);
             });
     }
 
@@ -710,6 +742,11 @@ impl App {
             .timers
             .get(&key)
             .map(|(_, since)| elapsed_label(since.elapsed()));
+        let stale = server.stale();
+        let elapsed = match server.last_seen.filter(|_| stale) {
+            Some(seen) => Some(dashboard::stale_label(ui.ctx(), seen)),
+            None => elapsed,
+        };
         let details = [
             row.needs.then_some(host.as_str()),
             elapsed.as_deref(),
@@ -770,7 +807,7 @@ impl App {
             egui::Align2::LEFT_CENTER,
             &title,
             egui::FontId::proportional(14.),
-            theme::INK,
+            if stale { DIM } else { theme::INK },
         );
         text.text(
             center + vec2(0., 9.),
@@ -787,8 +824,10 @@ impl App {
                 rect
             },
             &row.state,
+            stale,
         );
         let hint = match row.state.as_str() {
+            _ if stale => "Last known state. The host is offline.",
             "watching" => "Waiting for a second tmux sample",
             "active" => "Recent tmux activity. Agent progress is unconfirmed.",
             "quiet" => "No recent tmux activity. A job may still be running.",
@@ -825,8 +864,13 @@ impl App {
             .collect();
         order_rows(&mut rows);
         let needs = rows.iter().filter(|row| row.needs).count();
-        let active = rows.iter().filter(|row| is_active(row)).count();
-        let totals = sessions::work_counts(&rows).label();
+        let active = rows.iter().filter(|row| live_active(self, row)).count();
+        let current: Vec<_> = rows
+            .iter()
+            .filter(|row| self.servers[row.key.host].online())
+            .cloned()
+            .collect();
+        let totals = sessions::work_counts(&current).label();
         // Keep host headings visible even when a failed poll cleared the inventory.
         let (alerts, mut rest) = rows.split_at(needs);
         let mut groups = Vec::with_capacity(self.servers.len() + 1);
@@ -944,6 +988,7 @@ impl App {
                 });
             });
 
+        self.mini_notice(ctx);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(self.mini_background(BG)))
             .show(ctx, |ui| {
@@ -981,7 +1026,10 @@ impl App {
         if expand {
             self.resize(ctx);
         } else if let Some(key) = open {
-            if let Some(pane) = rows
+            if self.servers[key.host].stale() {
+                self.notice
+                    .warn("This host is offline. Open the session when it is back.");
+            } else if let Some(pane) = rows
                 .iter()
                 .find(|row| row.key == key)
                 .and_then(|row| row.panes.first())
@@ -1008,9 +1056,9 @@ impl App {
             });
             ctx.request_repaint();
         } else {
-            let error = std::mem::take(&mut self.text);
+            let error = std::mem::take(&mut self.notice);
             self.home(None);
-            self.text = error;
+            self.notice = error;
             self.resize(ctx);
         }
     }

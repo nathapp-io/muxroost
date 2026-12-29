@@ -74,7 +74,7 @@ fn table_cells(
     }
     let mut x = rect.left() + 10.;
     let y = rect.center().y;
-    let mut cell = |text: &str, width: f32, color, size| {
+    let mut cell = |text: &str, width: f32, color, size, below: &str| {
         if width > 0. {
             let mut job = egui::text::LayoutJob::simple_singleline(
                 text.to_owned(),
@@ -86,7 +86,17 @@ fn table_cells(
             job.wrap.overflow_character = Some('…');
             job.wrap.break_anywhere = true;
             let galley = painter.layout_job(job);
-            painter.galley(egui::pos2(x, y - galley.size().y / 2.), galley, color);
+            let line = if below.is_empty() { y } else { y - 9. };
+            painter.galley(egui::pos2(x, line - galley.size().y / 2.), galley, color);
+            if !below.is_empty() {
+                painter.text(
+                    egui::pos2(x, y + 10.),
+                    egui::Align2::LEFT_CENTER,
+                    below,
+                    egui::FontId::proportional(12.),
+                    DIM,
+                );
+            }
             x += width;
         }
     };
@@ -96,7 +106,7 @@ fn table_cells(
             .into_iter()
             .zip(widths)
         {
-            cell(name, width, DIM, 12.);
+            cell(name, width, DIM, 12., "");
         }
         return response;
     };
@@ -106,22 +116,41 @@ fn table_cells(
         .find(|p| p.state() == row.state)
         .unwrap_or(&row.panes[0]);
     let host = prefs.host_label(&server.host);
-    let color = tone(&row.state);
+    let stale = server.stale();
+    let fade = |color: Color| {
+        if stale {
+            color.gamma_multiply(0.75)
+        } else {
+            color
+        }
+    };
+    let color = fade(tone(&row.state));
     let title = if protected {
         format!("🔒 {}", pane.title)
     } else {
         pane.title.clone()
     };
-    cell(&title, widths[0], theme::INK, 14.);
-    cell(&host, widths[1], DIM, 13.);
+    cell(&title, widths[0], fade(theme::INK), 14., "");
+    cell(&host, widths[1], DIM, 13., "");
     let work = sessions::work_counts(std::slice::from_ref(row)).label();
     let mut command = pane.source().unwrap_or(&pane.command).to_owned();
     if !work.is_empty() {
         command.push_str(" · ");
         command.push_str(&work);
     }
-    cell(&command, widths[2], DIM, 13.);
-    cell(&format!("● {}", row.state), widths[3], color, 13.);
+    cell(&command, widths[2], DIM, 13., "");
+    let seen = server
+        .last_seen
+        .filter(|_| stale)
+        .map(|at| stale_label(ui.ctx(), at));
+    let marker = if stale { "○" } else { "●" };
+    cell(
+        &format!("{marker} {}", row.state),
+        widths[3],
+        color,
+        13.,
+        seen.as_deref().unwrap_or_default(),
+    );
     if widths[4] > 0. {
         if let Some(samples) = server.history.get(&row.key).filter(|s| !s.is_empty()) {
             for (i, changed) in samples.iter().rev().enumerate() {
@@ -133,7 +162,7 @@ fn table_cells(
                 );
             }
         } else {
-            cell("—", widths[4], DIM, 13.);
+            cell("—", widths[4], DIM, 13., "");
         }
     }
     let attached = if pane.attached {
@@ -141,7 +170,15 @@ fn table_cells(
     } else {
         "Detached"
     };
-    response.on_hover_text(format!("{}\n{host} · {attached}\n{}", pane.title, command))
+    let note = if stale {
+        format!("\nLast known state. {}", server.status)
+    } else {
+        String::new()
+    };
+    response.on_hover_text(format!(
+        "{}\n{host} · {attached}\n{}{note}",
+        pane.title, command
+    ))
 }
 
 fn card() -> Frame {
@@ -224,6 +261,12 @@ fn age(ctx: &egui::Context, time: Instant) -> String {
         format!("{}m ago", n / 60)
     }
 }
+pub(crate) fn stale_label(ctx: &egui::Context, seen: Instant) -> String {
+    match age(ctx, seen).as_str() {
+        "now" => "stale · just now".into(),
+        age => format!("stale · {age}"),
+    }
+}
 pub(crate) fn tone(state: &str) -> Color {
     match state {
         "Online" | "working" | "active" => MINT,
@@ -240,7 +283,7 @@ fn tab_status(key: Key, server: &Server, live: bool) -> &str {
     server
         .panes
         .iter()
-        .filter(|p| Key::of(server.slot, p) == key)
+        .filter(|p| server.online() && Key::of(server.slot, p) == key)
         .map(Pane::state)
         .filter(|state| !state.is_empty())
         .max_by_key(|state| sessions::priority(state))
@@ -326,6 +369,22 @@ fn tab_close(ui: &mut Ui, label: &str) -> egui::Response {
             .line_segment([rect.center() - offset, rect.center() + offset], stroke);
     }
     response
+}
+
+// Returns true when the user asks for a fresh attachment.
+pub(crate) fn resume_bar(ui: &mut Ui, state: Option<(&str, bool)>) -> bool {
+    let Some((text, ready)) = state else {
+        return false;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(GOLD, text);
+        ui.add_enabled(ready, egui::Button::new("Reconnect"))
+            .on_hover_text(
+                "Opens a fresh attachment. Input typed before the disconnect is not sent again.",
+            )
+            .clicked()
+    })
+    .inner
 }
 
 fn terminal_id() -> egui::Id {
@@ -467,7 +526,7 @@ impl App {
         let label = self.form.display_name.clone();
         let group = self.form.group.trim().to_owned();
         if connecting {
-            self.text.clear();
+            self.notice.clear();
             // add checks for busy hosts and attached clients before committing
             // any replacement. Leave the editor intact if a check fails.
             if !self.add(host.clone(), save) {
@@ -484,7 +543,8 @@ impl App {
             self.prefs.set_display_name(&host, &label);
             self.prefs.set_group(&host, group);
             if !connecting {
-                self.text = format!("Saved {}", self.prefs.host_label(&host));
+                self.notice
+                    .info(format!("Saved {}", self.prefs.host_label(&host)));
             }
         }
     }
@@ -496,7 +556,7 @@ impl App {
         self.settings = false;
         self.workspace.dashboard();
         self.create = None;
-        self.text.clear();
+        self.notice.clear();
         self.filter.clear();
     }
 
@@ -758,14 +818,14 @@ impl App {
             changed += 1;
         }
         self.home(None);
-        self.text = format!(
+        self.notice.info(format!(
             "{} {changed} hosts · {skipped} skipped (busy or different profile)",
             if connect {
                 "Connecting to"
             } else {
                 "Disconnected"
             }
-        );
+        ));
     }
 
     fn saved_list(&mut self, ui: &mut Ui) {
@@ -865,7 +925,7 @@ impl App {
             ui.weak("For OpenCode 2, run opencode --standalone in each pane so the plugin uses that pane’s tmux environment.");
             ui.weak("3. Start a turn and check its pane preview. Active and quiet describe tmux activity only.");
             let mut count = 0;
-            for server in &self.servers {
+            for server in self.servers.iter().filter(|s| s.online()) {
                 for pane in &server.panes {
                     if pane.source().is_some(){
                         let source = pane.status_source();
@@ -970,7 +1030,8 @@ impl App {
         ctx: &egui::Context,
     ) -> Option<Key> {
         if !self.can_preview(id, pane) {
-            self.text = "The session changed or disconnected. Refresh before opening it.".into();
+            self.notice
+                .warn("The session changed or disconnected. Refresh before opening it.");
             return None;
         }
         let key = Key::of(id, pane);
@@ -982,7 +1043,7 @@ impl App {
                 ctx.clone(),
                 self.runtime.handle().clone(),
             ) else {
-                self.text = "Cannot start terminal.".into();
+                self.notice.error("Cannot start terminal.");
                 return None;
             };
             self.tabs.insert(key, tab);
@@ -1136,11 +1197,12 @@ impl App {
                                             .panes
                                             .iter()
                                             .find(|p| {
-                                                lifecycle::matches_session(
-                                                    saved,
-                                                    &self.servers[k.host].host,
-                                                    p,
-                                                )
+                                                self.servers[k.host].online()
+                                                    && lifecycle::matches_session(
+                                                        saved,
+                                                        &self.servers[k.host].host,
+                                                        p,
+                                                    )
                                             })
                                             .map(|p| (k, p))
                                     }) {
@@ -1245,8 +1307,9 @@ impl App {
                 .on_hover_text("Select window and pane");
             let pane = &row.panes[index];
             if !pane.state().is_empty() {
+                let stale = self.servers[id].stale();
                 ui.colored_label(
-                    tone(pane.state()),
+                    if stale { DIM } else { tone(pane.state()) },
                     format!("{} · {}", pane.status_source(), pane.state()),
                 );
                 if pane.work != Default::default() {
@@ -1265,18 +1328,39 @@ impl App {
         {
             self.watch(id, pane.clone());
         }
-        let Some(w) = self.watch.as_mut() else { return };
+        let stale = self.servers[id].stale();
+        let Some(w) = self.watch.as_mut() else {
+            if stale {
+                ui.weak("No preview. This host is offline and the session was not open.");
+            }
+            return;
+        };
         let mut open = false;
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
-                if w.paused { GOLD } else { MINT },
-                if w.paused { "PAUSED" } else { "● LIVE" },
+                if w.paused || w.failed || stale {
+                    GOLD
+                } else {
+                    MINT
+                },
+                if stale {
+                    "STALE"
+                } else if w.paused {
+                    "PAUSED"
+                } else if w.failed {
+                    "NOT UPDATING"
+                } else {
+                    "● LIVE"
+                },
             );
             if let Some(t) = w.at {
                 ui.label(age(ui.ctx(), t));
             }
             if ui
-                .button(if w.paused { "Resume" } else { "Pause" })
+                .add_enabled(
+                    !stale,
+                    egui::Button::new(if w.paused { "Resume" } else { "Pause" }),
+                )
                 .clicked()
             {
                 w.paused = !w.paused;
@@ -1284,7 +1368,9 @@ impl App {
             if ui.button("Copy output").clicked() {
                 ui.ctx().copy_text(w.snapshot.clone());
             }
-            if ui.button("External").clicked()
+            if ui
+                .add_enabled(!stale, egui::Button::new("External"))
+                .clicked()
                 && terminal::external(
                     &self.servers[id].host,
                     pane,
@@ -1294,15 +1380,16 @@ impl App {
                 )
                 .is_err()
             {
-                self.text = terminal::HANDOFF_ERROR.into();
+                self.notice.error(terminal::HANDOFF_ERROR);
             }
             if ui.button("Copy attach").clicked() {
                 ui.ctx()
                     .copy_text(terminal::command(&self.servers[id].host, pane));
             }
             open = ui
-                .add(primary("Open here"))
+                .add_enabled(!stale, primary("Open here"))
                 .on_hover_text("Enter opens the selected session")
+                .on_disabled_hover_text("Available when the host is back online")
                 .clicked();
         });
         Frame::new()
@@ -1333,7 +1420,7 @@ impl App {
         s.panes.iter().find(|p| Key::of(s.slot, p) == key)
     }
 
-    fn kill_target(&self, confirmed: Option<Key>) -> Option<Pane> {
+    pub(crate) fn kill_target(&self, confirmed: Option<Key>) -> Option<Pane> {
         let key = confirmed?;
         let s = &self.servers[key.host];
         let pane = self.live_pane(key)?;
@@ -1458,7 +1545,8 @@ impl App {
             .filter(|_| server.epoch == request.epoch)
         else {
             self.confirmation = None;
-            self.text = "Kill cancelled because the target is no longer available.".into();
+            self.notice
+                .warn("Kill cancelled because the target is no longer available.");
             return;
         };
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -1613,14 +1701,7 @@ impl App {
             self.settings(ui);
             return;
         }
-        if !self.text.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(GOLD, &self.text);
-                if ui.button("Dismiss").clicked() {
-                    self.text.clear();
-                }
-            });
-        }
+        self.notice.show(ui);
         if self.adding || self.servers.is_empty() {
             self.connect_form(ui);
             return;
@@ -1815,7 +1896,9 @@ impl App {
                 &input.events,
             )
         });
+        let mut reconnect = None;
         for (key, rect, top, actions) in panes {
+            let resume = self.resume_label(key);
             let Some(tab) = self.tabs.get_mut(&key) else {
                 continue;
             };
@@ -1839,6 +1922,9 @@ impl App {
             }
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(bounds));
             child.set_clip_rect(ui.clip_rect().intersect(bounds));
+            if resume_bar(&mut child, resume) {
+                reconnect = Some(key);
+            }
             tab.show_body(
                 &mut child,
                 target == Some(key),
@@ -1846,6 +1932,34 @@ impl App {
                 1.,
                 actions,
             );
+        }
+        // Replace the client after this frame's input was routed, so nothing
+        // typed or clicked now can reach the new attachment.
+        if let Some(key) = reconnect {
+            self.reattach(key, ui.ctx());
+        }
+    }
+
+    // None while connected. Otherwise explain the state and say whether the
+    // original session can be attached again.
+    pub(crate) fn resume_label(&mut self, key: Key) -> Option<(&'static str, bool)> {
+        if self.tabs.get_mut(&key)?.live() {
+            return None;
+        }
+        let server = &self.servers[key.host];
+        Some(if !server.online() || server.paused {
+            ("Disconnected. The host is offline.", false)
+        } else if self.live_pane(key).is_some() {
+            ("Disconnected. The session is still running.", true)
+        } else {
+            ("Disconnected. The session has ended.", false)
+        })
+    }
+
+    pub(crate) fn reattach(&mut self, key: Key, ctx: &egui::Context) {
+        if let Some(pane) = self.live_pane(key).cloned() {
+            self.ensure_terminal(key.host, &pane, ctx);
+            ctx.request_repaint();
         }
     }
 
@@ -2036,9 +2150,9 @@ impl App {
                 self.create = Some(id);
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("new-session-name")));
             } else {
-                self.text =
-                    "Connect to a host and resolve any pending creation before starting a session."
-                        .into();
+                self.notice.warn(
+                    "Connect to a host and resolve any pending creation before starting a session.",
+                );
             }
         } else if close {
             if let Some(key) = current {
@@ -2135,7 +2249,8 @@ impl App {
             .filter(|p| server.epoch == epoch && p.title == original)
             .cloned()
         else {
-            self.text = "Rename cancelled. The original session is no longer available.".into();
+            self.notice
+                .warn("Rename cancelled. The original session is no longer available.");
             return true;
         };
         ui.add(
@@ -2401,14 +2516,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 if let Some(key) = self.workspace.primary {
-                    if self.text.starts_with("Kill ") || self.text.starts_with("Rename ") {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(GOLD, &self.text);
-                            if ui.button("Dismiss").clicked() {
-                                self.text.clear();
-                            }
-                        });
-                    }
+                    self.notice.show(ui);
                     let layout = TerminalLayout {
                         primary: key,
                         secondary: self.workspace.secondary,
@@ -2423,7 +2531,12 @@ impl App {
                         || ctx.memory(|m| m.any_popup_open());
                     let suppress_input = keyboard_before
                         || other_keyboard_focus(ctx)
-                        || previous != Some(layout)
+                        // A notice can move the area while someone is typing.
+                        // Only a different client or split needs a pause.
+                        || previous.is_none_or(|p| {
+                            (p.primary, p.secondary, p.stacked)
+                                != (layout.primary, layout.secondary, layout.stacked)
+                        })
                         || ctx.output(|o| o.num_completed_passes) > 0
                         || ctx.input(|i| {
                             !i.focused
@@ -2488,7 +2601,7 @@ mod tests {
         app.form.group = "Build".into();
         let edited = app.form.host().unwrap();
         app.submit_profile(edited.clone(), true, true);
-        assert!(app.text.contains("Detach"));
+        assert!(app.notice.text().contains("Detach"));
         assert!(app.prefs.saved == [original.clone()]);
         assert_eq!(app.prefs.host_label(&original), "Original");
         assert!(app.prefs.tabs == [app.reference(key)]);
@@ -3184,7 +3297,7 @@ mod tests {
                 })
                 .unwrap();
             app.sync(&egui::Context::default());
-            assert!(app.servers[0].panes.is_empty());
+            assert!(app.servers[0].stale());
             if restart {
                 p.started += 1;
             }
@@ -3299,9 +3412,10 @@ mod tests {
         assert!(send(6, Err("offline".into())));
         drop(tx);
         app.capture();
-        assert!(app.watch.as_ref().unwrap().paused);
-        app.update_preview_worker(&egui::Context::default(), false);
-        assert!(app.watch.as_ref().unwrap().worker.is_none());
+        // A failure keeps the last text. The next good poll tries again.
+        let failed = app.watch.as_ref().unwrap();
+        assert!(failed.failed && !failed.paused);
+        assert_eq!(failed.snapshot, "two");
     }
 
     #[test]
@@ -3577,7 +3691,7 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(app.text.is_empty(), "{}", app.text);
+        assert!(app.notice.is_empty(), "{}", app.notice.text());
         assert_eq!(app.servers[0].generation, 1);
         assert_eq!(app.tabs[&key].name, "renamed");
         assert_eq!(app.workspace.focus, Some(key));
