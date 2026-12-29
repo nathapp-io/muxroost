@@ -36,6 +36,17 @@ The following acceptance runs used local builds based on `b1b765b` with the chan
 - **GNOME notification click passed** — On Ubuntu GNOME 46, a temporary MuxRoost instance sent one OpenCode waiting alert for two closely spaced test events. The native notification helper was wrapped to log D-Bus signals and request a 90-second expiry. GNOME returned the default action at 21:10:23 MYT and the app attached to `MR-Linux-Test`. Earlier alerts went unseen. Default banner visibility remains unconfirmed.
 - **macOS notification click passed** — After the maintainer enabled notifications, the packaged app sent a native alert for a simulated OpenCode waiting event. The click opened the intended session. At 21:13:02 MYT, tmux confirmed a client attached to `MR-Mac-Test` while the baseline session remained unattached.
 
+### Reliability and Intel checks on 29 December 2026
+
+These cover the changes merged after the 28 December runs, in [#31](https://github.com/nathapp-io/muxroost/pull/31), [#32](https://github.com/nathapp-io/muxroost/pull/32), [#33](https://github.com/nathapp-io/muxroost/pull/33) and [#34](https://github.com/nathapp-io/muxroost/pull/34). Apple silicon, macOS 26.5.2.
+
+- **Passed, real app window on a locked screen** — A private OpenSSH server on the same Mac was stopped and restarted. Sessions became stale in 3.0 seconds, the alert stayed visible, monitoring recovered without input and both jobs kept their PIDs. A star and a mute placed in the settings file loaded at launch and were saved again.
+- **Passed, no window** — The app code ran with synthetic clicks and typing against real SSH and tmux. Reconnect attached to the same session, accepted typing at once and sent none of the input from the outage. **+ Session** created a session only on the selected host. A stale session kept its alert in the tray menu text.
+- **Passed, Intel code through Rosetta** — 191 enabled Rust tests, and the packaged executable monitored 30 disposable sessions. Both architectures have valid ad hoc signatures and a minimum of macOS 11.
+- **Passed, Intel hardware** — A GitHub runner with a Core i7-8700B and macOS 15.8.3 passed 193 enabled Rust tests, the hook, plugin and tmux checks, and the package test. The packaged executable listed 30 panes in 1.32 seconds and all jobs survived. CPU averaged 3.5% of one core over 20 seconds on that virtual machine, above the 2% idle target. Physical Intel desktops have no idle measurement.
+- **Not tested** — macOS 11, native keyboard focus after Reconnect, the appearance of the menu bar menu and a real network interruption.
+- **Terminal start on macOS** — `openpty` was refused with ENXIO in 21 of about 217,000 attempts while eight separate processes opened terminals, and never for one process alone. One retry succeeded every time. The lock added in #33 could not cover other processes such as tmux, so a short retry replaces it. `tests/agent-events.mjs` still fails occasionally on a busy Mac.
+
 ### macOS acceptance on 28 December 2026
 
 Apple silicon, macOS 26.5.2, tmux 3.7c, Cargo 1.101.0. Built an unpublished copy of `b1b765b` with the local Claude progress and Codex hook changes. Archive SHA-256 `20159c2cbbc3e075992067571f8c3d7fd39ba9ba8f728f54100cd7a540656c29`. Installed app executable SHA-256 `5e33f8758b302a4e3b01097e40e4a49ccbf648af68757fa0e7ce0c8073180973`.

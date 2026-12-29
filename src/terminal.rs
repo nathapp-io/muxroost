@@ -327,6 +327,19 @@ impl Drop for Tab {
         pty::wake(&self.control);
     }
 }
+// macOS can refuse openpty with ENXIO while any other process, such as tmux,
+// opens a terminal at the same moment. The next attempt succeeds. The waits
+// add up to 10 ms, so a lasting failure is still reported at once.
+fn retry<T, E>(mut open: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    for wait in 1..=4 {
+        if let Ok(opened) = open() {
+            return Ok(opened);
+        }
+        thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    open()
+}
+
 impl Tab {
     pub fn open(
         name: String,
@@ -354,19 +367,13 @@ impl Tab {
     }
 
     fn spawn(name: String, mut cmd: CommandBuilder, ctx: egui::Context) -> Result<Self, String> {
-        // macOS sometimes refuses openpty when several threads call it at once.
-        static OPENING: Mutex<()> = Mutex::new(());
         let size = PtySize {
             rows: 24,
             cols: 80,
             pixel_width: 0,
             pixel_height: 0,
         };
-        let pair = {
-            let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-            native_pty_system().openpty(size)
-        }
-        .map_err(|e| e.to_string())?;
+        let pair = retry(|| native_pty_system().openpty(size)).map_err(|e| e.to_string())?;
         let (input, rx) = mpsc::sync_channel::<Vec<u8>>(32);
         let (worker, control) =
             pty::Worker::new(pair.master, rx).ok_or("The terminal could not be prepared.")?;
@@ -935,6 +942,22 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_refusal_is_retried_and_a_lasting_one_is_reported() {
+        for (refusals, expected) in [(0, Ok(1)), (1, Ok(2)), (4, Ok(5)), (9, Err(5))] {
+            let mut calls = 0;
+            let result = super::retry(|| {
+                calls += 1;
+                if calls > refusals {
+                    Ok(calls)
+                } else {
+                    Err(calls)
+                }
+            });
+            assert_eq!(result, expected);
+        }
+    }
 
     #[test]
     fn a_client_that_cannot_start_reports_the_reason() {

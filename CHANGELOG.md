@@ -1,6 +1,10 @@
 # MuxRoost changelog
 
-## Unreleased
+## 0.4.0
+
+The first stable release supports Linux x86_64 and macOS 11 or later on Apple silicon and Intel. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.
+
+### Changes since preview 3
 
 - Support Intel Macs. One universal macOS archive replaces the Apple silicon archive and requires macOS 11 or later.
 - Keep the last known sessions and alerts visible as stale when a host cannot be reached. Actions stay blocked until a poll succeeds.
@@ -14,14 +18,7 @@
 - Explain empty lists and offer **Retry** for each host that cannot be reached.
 - Offer **+ Session** in every dashboard view.
 - Remove the count of changed windows from the toolbar.
-- Open one terminal at a time to avoid a macOS error when several start together. Show the reason when a terminal cannot start.
-
-## 0.4.0
-
-The first stable release supports Linux x86_64 and Apple silicon Macs. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.
-
-### Changes since preview 3
-
+- Try again when macOS briefly refuses to open a terminal while tmux or another program is opening one. Show the reason when a terminal cannot start.
 - Detect foreground nax runs behind Bun flags and shell wrappers. Update the nax and OpenCode icons in Mini and Linux notifications.
 - Support OpenCode 2 standalone sessions and retain OpenCode 1 support in the same plugin. Replace the installed plugin and restart OpenCode.
 - Show foreground notifications in the macOS banner and notification list on macOS 11 and later.
