@@ -2,7 +2,7 @@
 
 ## 0.4.0
 
-The first stable release supports Linux x86_64 and macOS 11 or later on Apple silicon and Intel. Intel support was tested on Apple silicon through Rosetta, not on an Intel Mac. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.
+The first stable release supports Linux x86_64 and macOS 11 or later on Apple silicon and Intel. Monitor local and remote tmux sessions, attach in embedded or external terminals, and follow agent activity in Mini. The macOS app is ad hoc signed and lacks notarization. Gatekeeper may block downloaded copies.
 
 ### Changes since preview 3
 
