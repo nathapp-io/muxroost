@@ -153,7 +153,7 @@ Simulated tmux inventories cover background task counts, linked panes and comple
 
 Linux startup now defers large and maximized window restoration until after the first paint. Headless tests cover command ordering. Verify visible startup on X11 with display scaling.
 
-Headless tests cover Mini position requests, expanded size recovery, tab cycling and the new-session shortcut. Verify placement and tab close control sizing on a physical desktop.
+Headless tests cover Mini position requests, adaptive and saved list heights, expanded size recovery, tab cycling and the new-session shortcut. Compact terminal tests cover session switching across hosts, offline sessions and input queued during a switch. Verify placement and tab close control sizing on a physical desktop.
 
 Codex, Claude Code, nax and OpenCode status detection now runs on the tmux host during polling. Simulated inventories cover foreground wrappers, visible prompts, fallback, event precedence and batch completion. Real turns over SSH and macOS process matching still need verification.
 

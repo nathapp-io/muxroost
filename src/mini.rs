@@ -24,15 +24,20 @@ fn elapsed_labels_keep_mini_compact() {
     assert_eq!(elapsed_label(Duration::from_secs(3660)), "1h 01m");
 }
 
+fn digit_index(key: egui::Key) -> Option<usize> {
+    use egui::Key::*;
+    [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]
+        .iter()
+        .position(|digit| *digit == key)
+}
+
 fn terminal_shortcut(
     input: &egui::InputState,
     displayed: &[sessions::Key],
 ) -> Option<sessions::Key> {
-    use egui::Key::*;
     if !input.focused {
         return None;
     }
-    let digits = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
     input.events.iter().find_map(|event| {
         let egui::Event::Key {
             key,
@@ -47,9 +52,7 @@ fn terminal_shortcut(
         if !modifiers.matches_exact(egui::Modifiers::COMMAND) {
             return None;
         }
-        displayed
-            .get(digits.iter().position(|digit| digit == key)?)
-            .copied()
+        displayed.get(digit_index(*key)?).copied()
     })
 }
 
@@ -282,13 +285,12 @@ fn agent_icon(p: &egui::Painter, center: egui::Pos2, agent: &str) {
     }
 }
 
-fn status_badge(p: &egui::Painter, row: Rect, state: &str, stale: bool) {
+fn status_badge(p: &egui::Painter, row: Rect, state: &str, mut label: String, stale: bool) {
     let color = if stale {
         dashboard::tone(state).gamma_multiply(0.75)
     } else {
         dashboard::tone(state)
     };
-    let mut label = state.to_owned();
     if let Some(initial) = label.get_mut(..1) {
         initial.make_ascii_uppercase();
     }
@@ -323,16 +325,40 @@ const HEADER: f32 = 56.;
 const ROW: f32 = 44.;
 const SECTION: f32 = 24.;
 
-fn bounds(rows: usize, sections: usize, available: Vec2) -> Vec2 {
+fn row_height(dense: bool) -> f32 {
+    if dense {
+        32.
+    } else {
+        ROW
+    }
+}
+
+fn bounds(rows: usize, sections: usize, available: Vec2, prefs: &Preferences) -> Vec2 {
     let content = if sections == 0 && rows == 0 {
         ROW
     } else {
-        SECTION * sections as f32 + ROW * rows as f32
+        SECTION * sections as f32 + row_height(prefs.mini_dense) * rows as f32
     };
-    vec2(380., HEADER + content.min(8. * ROW)).min(available)
+    let height = prefs
+        .mini_height
+        .filter(|h| h.is_finite())
+        .unwrap_or(HEADER + content);
+    let limit = if available.y.is_finite() {
+        (available.y * 0.8).floor()
+    } else {
+        720.
+    };
+    vec2(380., height.max(HEADER + SECTION).min(limit)).min(available)
+}
+
+enum Switch {
+    Number(usize),
+    Cycle(bool), // true for previous
 }
 
 pub(crate) struct Desktop {
+    switches: Vec<Switch>,
+    list_sized: bool,
     size: Vec2,
     maximized: bool,
     requested: Option<Vec2>,
@@ -355,6 +381,7 @@ impl Desktop {
     pub(crate) fn detach(&mut self, key: sessions::Key) {
         if self.terminal == Some(key) {
             self.terminal = None;
+            self.switches.clear();
             self.displayed.clear();
         }
     }
@@ -475,6 +502,8 @@ impl App {
                 size: i.screen_rect().size(),
                 maximized: i.viewport().maximized == Some(true),
                 requested: None,
+                switches: Vec::new(),
+                list_sized: false,
                 displayed: Vec::new(),
                 terminal: None,
             });
@@ -586,6 +615,7 @@ impl App {
     pub(crate) fn back_to_list(&mut self, ctx: &egui::Context) {
         if let Some(desktop) = &mut self.mini {
             desktop.terminal = None;
+            desktop.switches.clear();
             desktop.displayed.clear();
         }
         ctx.memory_mut(|m| {
@@ -617,11 +647,116 @@ impl App {
                 }
             }
             desktop.requested = Some(size);
+            desktop.list_sized = false;
+        }
+    }
+
+    pub(crate) fn mini_navigation_input(&mut self, input: &mut egui::RawInput) {
+        let Some(desktop) = self.mini.as_mut().filter(|d| d.terminal.is_some()) else {
+            return;
+        };
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                physical_key,
+                modifiers,
+                pressed,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let action = if self.prefs.cycle_tabs
+                && modifiers.ctrl
+                && !modifiers.mac_cmd
+                && !modifiers.alt
+                && (*key == egui::Key::Tab || *physical_key == Some(egui::Key::Tab))
+            {
+                Switch::Cycle(modifiers.shift)
+            } else if let Some(index) =
+                digit_index(*key).filter(|_| modifiers.matches_exact(egui::Modifiers::COMMAND))
+            {
+                Switch::Number(index)
+            } else {
+                return true;
+            };
+            if *pressed && !repeat {
+                desktop.switches.push(action);
+            }
+            false
+        });
+    }
+
+    fn switch_pane(&self, key: sessions::Key) -> Option<&Pane> {
+        let server = self.servers.get(key.host)?;
+        if server.paused || !server.online() {
+            return None;
+        }
+        server
+            .panes
+            .iter()
+            .find(|pane| sessions::Key::of(key.host, pane) == key)
+    }
+
+    fn switch_target(&self, key: sessions::Key, action: Switch) -> Option<sessions::Key> {
+        let order = &self.mini.as_ref().unwrap().displayed;
+        match action {
+            Switch::Number(index) => order.get(index).copied(),
+            Switch::Cycle(back) => {
+                let start = order.iter().position(|k| *k == key);
+                (0..order.len())
+                    .map(|step| {
+                        let i = if back {
+                            (start.unwrap_or(0) + order.len() - 1 - step) % order.len()
+                        } else {
+                            (start.map_or(0, |i| i + 1) + step) % order.len()
+                        };
+                        order[i]
+                    })
+                    .find(|k| *k != key && self.switch_pane(*k).is_some())
+            }
+        }
+    }
+
+    fn switch_compact(
+        &mut self,
+        ctx: &egui::Context,
+        key: sessions::Key,
+        actions: impl IntoIterator<Item = Switch>,
+    ) {
+        // Resolve a burst of keys in order, attaching only the final session.
+        let target = actions.into_iter().fold(key, |current, action| {
+            self.switch_target(current, action).unwrap_or(current)
+        });
+        if target == key {
+            return;
+        }
+        if let Some(pane) = self.switch_pane(target).cloned() {
+            self.open_compact(target, &pane, ctx);
+        } else {
+            self.notice
+                .warn("Session unavailable. Return to the list to refresh shortcuts.");
         }
     }
 
     fn compact_terminal(&mut self, ctx: &egui::Context, key: sessions::Key) {
         self.mini_size(ctx, vec2(640., 396.).min(available(ctx)));
+        let actions = std::mem::take(&mut self.mini.as_mut().unwrap().switches);
+        let switching = !actions.is_empty();
+        if switching {
+            self.switch_compact(ctx, key, actions);
+        }
+        let desktop = self.mini.as_ref().unwrap();
+        let key = desktop.terminal.unwrap_or(key);
+        let order = &desktop.displayed;
+        let position = order
+            .iter()
+            .position(|k| *k == key)
+            .map(|i| format!("{}/{}", i + 1, order.len()))
+            .unwrap_or_else(|| format!("–/{}", order.len()));
+        let multiple = order.iter().any(|k| *k != key);
+        let mut switch = None;
         let mut back = false;
         let mut expand = false;
         let title = self
@@ -662,6 +797,39 @@ impl App {
                     .clicked();
                     self.pin_tool(ui);
                     ui.separator();
+                    if multiple && ui.available_width() >= 255. {
+                        let cycle = self.prefs.cycle_tabs;
+                        if tool_button(
+                            ui,
+                            ToolIcon::Previous,
+                            if cycle {
+                                "Previous session · Ctrl+Shift+Tab"
+                            } else {
+                                "Previous session"
+                            },
+                            true,
+                        )
+                        .clicked()
+                        {
+                            switch = Some(Switch::Cycle(true));
+                        }
+                        ui.label(&position)
+                            .on_hover_text(format!("Mini order · {OPEN_MOD}+1–9 to switch"));
+                        if tool_button(
+                            ui,
+                            ToolIcon::Next,
+                            if cycle {
+                                "Next session · Ctrl+Tab"
+                            } else {
+                                "Next session"
+                            },
+                            true,
+                        )
+                        .clicked()
+                        {
+                            switch = Some(Switch::Cycle(false));
+                        }
+                    }
                     if let Some(tab) = self.tabs.get_mut(&key) {
                         actions = tab.controls(ui, &title);
                         if actions.find {
@@ -670,6 +838,10 @@ impl App {
                     }
                 });
             });
+        if let Some(action) = switch {
+            self.switch_compact(ctx, key, [action]);
+            ctx.request_repaint();
+        }
         if back {
             self.back_to_list(ctx);
             return;
@@ -688,7 +860,10 @@ impl App {
             .frame(Frame::new().fill(self.mini_background(BG)).inner_margin(4))
             .show(ctx, |ui| {
                 let area = ui.available_rect_before_wrap();
-                let active = self.dialog.is_none()
+                // A frame can contain text or a paste queued for the previous terminal.
+                let active = !switching
+                    && self.mini.as_ref().unwrap().terminal == Some(key)
+                    && self.dialog.is_none()
                     && !dashboard::other_keyboard_focus(ctx)
                     && dashboard::terminal_focus(ui, area, false)
                     && ctx.output(|o| o.num_completed_passes == 0)
@@ -727,7 +902,10 @@ impl App {
     }
 
     fn mini_row(&self, ui: &mut egui::Ui, index: usize, row: &sessions::Row) -> bool {
-        let rect = ui.allocate_space(vec2(ui.available_width(), ROW)).1;
+        let dense = self.prefs.mini_dense;
+        let rect = ui
+            .allocate_space(vec2(ui.available_width(), row_height(dense)))
+            .1;
         if !ui.is_rect_visible(rect) {
             return false;
         }
@@ -735,7 +913,8 @@ impl App {
         let pane = &row.panes[0];
         let status_pane = row.panes.iter().find(|p| p.state() == row.state);
         let agent = status_pane.and_then(Pane::source);
-        let work = sessions::work_counts(std::slice::from_ref(row)).label();
+        let counts = sessions::work_counts(std::slice::from_ref(row));
+        let work = counts.label();
         let server = &self.servers[key.host];
         let host = self.prefs.host_label(&server.host);
         let elapsed = server
@@ -785,12 +964,12 @@ impl App {
             agent.unwrap_or(""),
         );
         let center = rect.left_center() + vec2(63., 0.);
-        let has_work = !work.is_empty();
+        let has_work = !dense && !work.is_empty();
         let badge_space = if !has_work {
             122.
         } else {
             let details = painter.layout_no_wrap(
-                work,
+                work.clone(),
                 egui::FontId::proportional(11.),
                 dashboard::tone("background"),
             );
@@ -802,20 +981,45 @@ impl App {
             rect.min,
             rect.right_bottom() - vec2(badge_space, 0.),
         ));
-        text.text(
-            center - vec2(0., if details.is_empty() { 0. } else { 9. }),
+        let mut badge = row.state.clone();
+        let title_painter = if dense {
+            let count = counts.agents + counts.shells + counts.tasks;
+            if count > 0 {
+                badge.push_str(&format!(" · {count}"));
+            }
+            let right = rect.right_center() - vec2(145., 0.);
+            if let Some(time) = &elapsed {
+                text.text(
+                    right,
+                    egui::Align2::RIGHT_CENTER,
+                    time,
+                    egui::FontId::proportional(12.),
+                    DIM,
+                );
+            }
+            text.with_clip_rect(Rect::from_min_max(
+                rect.min,
+                rect.right_bottom() - vec2(215., 0.),
+            ))
+        } else {
+            text.clone()
+        };
+        title_painter.text(
+            center - vec2(0., if dense || details.is_empty() { 0. } else { 9. }),
             egui::Align2::LEFT_CENTER,
             &title,
             egui::FontId::proportional(14.),
             if stale { DIM } else { theme::INK },
         );
-        text.text(
-            center + vec2(0., 9.),
-            egui::Align2::LEFT_CENTER,
-            &details,
-            egui::FontId::proportional(12.),
-            DIM,
-        );
+        if !dense {
+            text.text(
+                center + vec2(0., 9.),
+                egui::Align2::LEFT_CENTER,
+                &details,
+                egui::FontId::proportional(12.),
+                DIM,
+            );
+        }
         status_badge(
             painter,
             if has_work {
@@ -824,6 +1028,7 @@ impl App {
                 rect
             },
             &row.state,
+            badge,
             stale,
         );
         let hint = match row.state.as_str() {
@@ -836,7 +1041,11 @@ impl App {
             }
             _ => "Reported by a pane event",
         };
-        let label = format!("{title} / {host} · {}\n{hint}", row.state);
+        let mut label = format!("{title} / {host} · {}", row.state);
+        if !work.is_empty() {
+            label.push_str(&format!(" · {work}"));
+        }
+        label.push_str(&format!("\n{hint}"));
         button.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
         });
@@ -852,7 +1061,14 @@ impl App {
     }
 
     pub(crate) fn mini_view(&mut self, ctx: &egui::Context) {
-        if let Some(key) = self.mini.as_ref().and_then(|d| d.terminal) {
+        // Keep the last painted numbering stable across polls while typing.
+        // A tray launch can bypass the list, so build its order once below.
+        if let Some(key) = self
+            .mini
+            .as_ref()
+            .filter(|d| !d.displayed.is_empty())
+            .and_then(|d| d.terminal)
+        {
             self.compact_terminal(ctx, key);
             return;
         }
@@ -900,21 +1116,52 @@ impl App {
                 alerts: alert_counts[index],
             });
         }
-        let visible = groups
+        let displayed: Vec<_> = groups
             .iter()
-            .map(|group| group.visible().len())
-            .sum::<usize>();
-        self.mini_size(ctx, bounds(visible, groups.len(), available(ctx)));
+            .flat_map(MiniGroup::visible)
+            .map(|r| r.key)
+            .collect();
+        if let Some(key) = self.mini.as_ref().unwrap().terminal {
+            self.mini.as_mut().unwrap().displayed = displayed;
+            self.compact_terminal(ctx, key);
+            return;
+        }
+        let visible = displayed.len();
+        // Only a height change after the compositor applied our list size
+        // counts as a manual resize. Ignore intermediate dashboard/terminal frames.
+        let desktop = self.mini.as_mut().unwrap();
+        if let Some(size) = desktop.requested {
+            ctx.input(|i| {
+                let view = i.viewport();
+                if view.minimized == Some(true)
+                    || view.maximized == Some(true)
+                    || view.fullscreen == Some(true)
+                {
+                    return;
+                }
+                // Surface dimensions remain available without desktop coordinates.
+                let height = i.screen_rect().height();
+                if (height - size.y).abs() <= 1. {
+                    desktop.list_sized = true;
+                } else if desktop.list_sized {
+                    self.prefs.mini_height = Some(height);
+                    // Compare the bounded request against the actual dragged size,
+                    // even if the previous request was already at the limit.
+                    desktop.requested = Some(vec2(size.x, height));
+                }
+            });
+        }
+        self.mini_size(
+            ctx,
+            bounds(visible, groups.len(), available(ctx), &self.prefs),
+        );
         let desktop = self.mini.as_mut().unwrap();
         // Resolve digits against the last painted order. A poll can reorder
         // rows before we handle input, or remove the intended session entirely.
         let mut open = ctx.input(|i| terminal_shortcut(i, &desktop.displayed));
-        desktop.displayed = groups
-            .iter()
-            .flat_map(MiniGroup::visible)
-            .take(9)
-            .map(|row| row.key)
-            .collect();
+        if open.is_none() {
+            desktop.displayed = displayed;
+        }
         let mut expand = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         egui::TopBottomPanel::top("mini-header")
             .exact_height(HEADER)
@@ -998,7 +1245,6 @@ impl App {
                     return;
                 }
                 egui::ScrollArea::vertical()
-                    .max_height(8. * ROW)
                     .min_scrolled_height(0.)
                     .show(ui, |ui| {
                         let mut offset = 0;
@@ -1048,14 +1294,14 @@ impl App {
             self.workspace.remember(key);
             let desktop = self.mini.as_mut().unwrap();
             desktop.terminal = Some(key);
-            desktop.displayed.clear();
+            desktop.list_sized = false;
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
                 }
             });
             ctx.request_repaint();
-        } else {
+        } else if self.mini.as_ref().unwrap().terminal.is_none() {
             let error = std::mem::take(&mut self.notice);
             self.home(None);
             self.notice = error;
@@ -1358,7 +1604,10 @@ mod tests {
                 sessions::Key::of(waiting, &app.servers[waiting].panes[0])
             );
             assert!(displayed[1..].iter().all(|key| key.host >= 2));
-            assert_eq!(displayed.iter().collect::<HashSet<_>>().len(), 9);
+            assert_eq!(
+                displayed.iter().collect::<HashSet<_>>().len(),
+                if waiting < 2 { 19 } else { 18 }
+            );
         }
         eprintln!(
             "Mini: 30 sessions across 5 hosts, 100 frames in {:?}",
@@ -1525,12 +1774,177 @@ mod tests {
     }
 
     #[test]
+    fn compact_shortcuts_follow_list_order_across_hosts_and_skip_offline_sessions() {
+        use egui::{Key, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.servers.extend([sample_server(), sample_server()]);
+        app.servers[1].host.alias = "remote".into();
+        let _ = ctx.run(Default::default(), |ctx| {
+            if app.mini.is_none() {
+                app.resize(ctx);
+            }
+            app.mini_view(ctx);
+        });
+        let order = app.mini.as_ref().unwrap().displayed.clone();
+        assert_eq!(order.len(), 12);
+        for i in [0, 2, 8, 9, 11] {
+            app.tabs.insert(order[i], Tab::test_client(ctx.clone()));
+        }
+        let pane = app.switch_pane(order[0]).unwrap().clone();
+        app.open_compact(order[0], &pane, &ctx);
+        let ctrl = M::CTRL | M::COMMAND;
+        let frame = |app: &mut App, key, modifiers, consumed| {
+            let mut raw = egui::RawInput {
+                events: [true, false]
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .into(),
+                ..Default::default()
+            };
+            app.navigation_input(&ctx, &mut raw);
+            assert_eq!(raw.events.is_empty(), consumed);
+            let _ = ctx.run(raw, |ctx| app.render(ctx));
+            app.mini.as_ref().unwrap().terminal.unwrap()
+        };
+        app.servers[0].panes[4].event = "idle:claude-auto".into();
+        let mut burst = egui::RawInput {
+            events: vec![
+                egui::Event::Key {
+                    key: Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl
+                };
+                2
+            ],
+            ..Default::default()
+        };
+        app.navigation_input(&ctx, &mut burst);
+        let _ = ctx.run(burst, |ctx| app.render(ctx));
+        assert_eq!(app.mini.as_ref().unwrap().terminal, Some(order[2]));
+        assert_eq!(frame(&mut app, Key::Num9, ctrl, true), order[8]);
+        assert_eq!(frame(&mut app, Key::Tab, ctrl, true), order[9]);
+        assert_eq!(frame(&mut app, Key::Num1, ctrl, true), order[0]);
+        assert_eq!(frame(&mut app, Key::Tab, ctrl | M::SHIFT, true), order[11]);
+        assert_eq!(frame(&mut app, Key::Tab, ctrl, true), order[0]);
+        assert_eq!(order[1].host, 1);
+        assert_eq!(order[2].host, 0);
+        app.servers[1].status = "Offline".into();
+        assert_eq!(frame(&mut app, Key::Num9, ctrl, true), order[0]);
+        assert_eq!(frame(&mut app, Key::Tab, ctrl, true), order[2]);
+        assert_eq!(frame(&mut app, Key::Tab, M::SHIFT, false), order[2]);
+        app.prefs.cycle_tabs = false;
+        assert_eq!(frame(&mut app, Key::Tab, ctrl, false), order[2]);
+        assert_eq!(app.tabs.len(), 5);
+    }
+
+    #[test]
+    fn compact_switch_does_not_send_queued_input_to_another_session() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.servers.push(sample_server());
+        app.resize(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| app.mini_view(ctx));
+        let order = app.mini.as_ref().unwrap().displayed.clone();
+        let mut target = Tab::test_client(ctx.clone());
+        let rx = target.intercept_input();
+        app.tabs.insert(order[1], target);
+        app.tabs.insert(order[0], Tab::test_client(ctx.clone()));
+        let pane = app.switch_pane(order[0]).unwrap().clone();
+        app.open_compact(order[0], &pane, &ctx);
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+        let mut raw = egui::RawInput {
+            events: vec![
+                egui::Event::Text("prior input".into()),
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+                },
+            ],
+            ..Default::default()
+        };
+        app.navigation_input(&ctx, &mut raw);
+        let _ = ctx.run(raw, |ctx| app.render(ctx));
+        assert_eq!(app.mini.as_ref().unwrap().terminal, Some(order[1]));
+        assert!(rx.try_recv().is_err());
+        let next = egui::RawInput {
+            events: vec![egui::Event::Text("new".into())],
+            ..Default::default()
+        };
+        let _ = ctx.run(next, |ctx| app.render(ctx));
+        assert_eq!(rx.try_recv().unwrap(), b"new");
+    }
+
+    #[test]
+    fn mini_remembers_manual_list_height_only_after_initial_fit() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        app.servers.push(sample_server());
+        app.prefs.mini_dense = true;
+        let frame = |app: &mut App, height| {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(380., height));
+            let mut raw = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            let v = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            // Some compositors supply the surface size without desktop coordinates.
+            v.monitor_size = Some(vec2(1280., 800.));
+            let _ = ctx.run(raw, |ctx| {
+                if app.mini.is_none() {
+                    app.resize(ctx);
+                }
+                app.mini_view(ctx);
+            });
+            app.mini.as_ref().unwrap().requested.unwrap().y
+        };
+        assert_eq!(frame(&mut app, 700.), 296.);
+        assert_eq!(frame(&mut app, 296.), 296.);
+        assert_eq!(app.prefs.mini_height, None);
+        assert_eq!(frame(&mut app, 230.), 230.);
+        assert_eq!(app.snapshot().mini_height, Some(230.));
+        app.mini = None;
+        assert_eq!(frame(&mut app, 700.), 230.);
+        assert_eq!(frame(&mut app, 230.), 230.);
+        assert_eq!(frame(&mut app, 730.), 640.);
+        assert_eq!(frame(&mut app, 640.), 640.);
+        assert_eq!(frame(&mut app, 720.), 640.);
+        assert!(!app.mini.as_ref().unwrap().list_sized);
+    }
+
+    #[test]
     fn mini_bounds() {
         use egui::vec2;
-        assert_eq!(bounds(0, 0, vec2(1280., 800.)), vec2(380., 100.));
-        assert_eq!(bounds(6, 0, vec2(1280., 800.)), vec2(380., 320.));
-        assert_eq!(bounds(100, 0, vec2(320., 240.)), vec2(320., 240.));
-        assert_eq!(bounds(100, 0, vec2(1280., 800.)), vec2(380., 408.));
+        assert_eq!(
+            bounds(8, 2, vec2(1280., 800.), &Preferences::default()),
+            vec2(380., 456.)
+        );
+        assert_eq!(
+            bounds(0, 0, vec2(1280., 800.), &Preferences::default()),
+            vec2(380., 100.)
+        );
+        assert_eq!(
+            bounds(6, 0, vec2(1280., 800.), &Preferences::default()),
+            vec2(380., 320.)
+        );
+        assert_eq!(
+            bounds(100, 0, vec2(320., 240.), &Preferences::default()),
+            vec2(320., 192.)
+        );
+        assert_eq!(
+            bounds(100, 0, vec2(1280., 800.), &Preferences::default()),
+            vec2(380., 640.)
+        );
     }
 
     #[test]
@@ -1538,7 +1952,7 @@ mod tests {
         let mut app = App::empty(Preferences::default(), vec![], String::new());
         let ctx = egui::Context::default();
         let full = vec2(1100., 720.);
-        let small = bounds(0, 0, full);
+        let small = bounds(0, 0, full, &Preferences::default());
         let left = egui::pos2(0., 20.);
         let right = egui::pos2(1530., 20.);
         let input = |pos, size| {
@@ -1647,7 +2061,7 @@ mod tests {
         ] {
             let mut app = App::empty(Preferences::default(), vec![], String::new());
             let ctx = egui::Context::default();
-            let mini = bounds(0, 0, first);
+            let mini = bounds(0, 0, first, &Preferences::default());
             let _ = ctx.run(input(first, from, original), |ctx| app.resize(ctx));
             check(
                 ctx.run(input(first, from, original), |ctx| app.render(ctx)),

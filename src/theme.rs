@@ -107,6 +107,8 @@ pub(crate) enum ToolIcon {
     Dashboard,
     Single,
     Back,
+    Previous,
+    Next,
     Settings,
     Sidebar(bool),
     Expand,
@@ -190,6 +192,8 @@ pub(crate) fn tool_button(ui: &mut Ui, icon: ToolIcon, label: &str, enabled: boo
                 painter.circle_stroke(at(x, y), 2., pen);
             }
         }
+        ToolIcon::Previous => line(&[(11., 2.), (5., 8.), (11., 14.)]),
+        ToolIcon::Next => line(&[(5., 2.), (11., 8.), (5., 14.)]),
         ToolIcon::Back => {
             line(&[(7., 2.), (1., 8.), (7., 14.)]);
             line(&[(1., 8.), (15., 8.)]);

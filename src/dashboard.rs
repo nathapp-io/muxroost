@@ -923,6 +923,11 @@ impl App {
                 .suffix("%")
                 .text("Pinned Mini opacity"),
         );
+        ui.checkbox(&mut self.prefs.mini_dense, "Single-line Mini rows");
+        if self.prefs.mini_height.is_some() && ui.button("Fit Mini height automatically").clicked()
+        {
+            self.prefs.mini_height = None;
+        }
         ui.collapsing("Notifications", |ui| {
             if ui.button("Notification history").clicked() {self.dialog=Some(Dialog::History);}
             let policy = &mut self.prefs.notifications;
@@ -2040,12 +2045,15 @@ impl App {
     pub(crate) fn navigation_input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.navigation = Navigation::default();
         if !input.focused
-            || self.mini.is_some()
             || (self.confirmation.is_some() || self.dialog.is_some())
             || self.host_drawer
             || self.chooser_open
             || ctx.memory(|m| m.any_popup_open())
         {
+            return;
+        }
+        if self.mini.is_some() {
+            self.mini_navigation_input(input);
             return;
         }
         let dashboard = self.workspace.primary.is_none();

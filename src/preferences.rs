@@ -75,6 +75,8 @@ pub struct Preferences {
     pub expanded_on_launch: Option<([f32; 2], bool)>,
     #[serde(alias = "shift_tab")]
     pub cycle_tabs: bool,
+    pub mini_dense: bool,
+    pub mini_height: Option<f32>,
     pub mini_opacity: u8,
     pub quiet: bool,
     pub notifications: crate::alerts::Policy,
@@ -103,6 +105,8 @@ impl Default for Preferences {
             pinned: false,
             expanded_on_launch: None,
             cycle_tabs: true,
+            mini_dense: false,
+            mini_height: None,
             mini_opacity: 85,
             quiet: true,
             notifications: Default::default(),
