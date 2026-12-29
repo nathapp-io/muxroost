@@ -14,7 +14,7 @@
 - Explain empty lists and offer **Retry** for each host that cannot be reached.
 - Offer **+ Session** in every dashboard view.
 - Remove the count of changed windows from the toolbar.
-- Open one terminal at a time to avoid a macOS error when several start together. Show the reason when a terminal cannot start.
+- Try again when macOS briefly refuses to open a terminal while tmux or another program is opening one. Show the reason when a terminal cannot start.
 
 ## 0.4.0
 
