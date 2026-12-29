@@ -3,6 +3,7 @@ use egui::{vec2, Color32 as Color, Frame, RichText as Text, ScrollArea, Stroke, 
 
 use theme::{BG, CARD, DIM, EDGE, GOLD, MINT, RED};
 
+use empty::plural;
 use sessions::{Key, Row};
 
 pub(crate) enum Dialog {
@@ -139,10 +140,14 @@ fn table_cells(
         command.push_str(&work);
     }
     cell(&command, widths[2], DIM, 13., "");
-    let seen = server
-        .last_seen
-        .filter(|_| stale)
-        .map(|at| stale_label(ui.ctx(), at));
+    let seen = if stale {
+        server.last_seen.map(|at| stale_label(ui.ctx(), at))
+    } else {
+        server
+            .timers
+            .get(&row.key)
+            .map(|(_, since)| time_in_state(*since))
+    };
     let marker = if stale { "○" } else { "●" };
     cell(
         &format!("{marker} {}", row.state),
@@ -170,6 +175,20 @@ fn table_cells(
     } else {
         "Detached"
     };
+    let label = format!(
+        "{}, {host}, {command}, {}{}",
+        pane.title,
+        row.state,
+        if stale { ", stale" } else { "" }
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            selected,
+            label.clone(),
+        )
+    });
     let note = if stale {
         format!("\nLast known state. {}", server.status)
     } else {
@@ -257,8 +276,18 @@ fn age(ctx: &egui::Context, time: Instant) -> String {
     } else if n < 60 {
         ctx.request_repaint_after(Duration::from_secs(1));
         format!("{n}s ago")
-    } else {
+    } else if n < 3600 {
         format!("{}m ago", n / 60)
+    } else {
+        format!("{}h {:02}m ago", n / 3600, n / 60 % 60)
+    }
+}
+// Minutes are enough here and need no extra repaints.
+fn time_in_state(since: Instant) -> String {
+    match since.elapsed().as_secs() / 60 {
+        0 => "under 1m".into(),
+        n if n < 60 => format!("{n}m"),
+        n => format!("{}h {:02}m", n / 60, n % 60),
     }
 }
 pub(crate) fn stale_label(ctx: &egui::Context, seen: Instant) -> String {
@@ -322,14 +351,14 @@ impl Scope {
         }
     }
 
-    fn host(self) -> Option<usize> {
+    pub(crate) fn host(self) -> Option<usize> {
         match self {
             Self::Host(id) => Some(id),
             _ => None,
         }
     }
 
-    fn can_clear(self, filter: &str) -> bool {
+    pub(crate) fn can_clear(self, filter: &str) -> bool {
         self != Self::All || !filter.trim().is_empty()
     }
 
@@ -622,10 +651,10 @@ impl App {
                         },
                     );
                     if s.online() {
-                        ui.label(format!("{} panes", count(id, s)));
+                        ui.label(plural(count(id, s), "pane"));
                     }
                     if attention(id, s) > 0 {
-                        ui.colored_label(GOLD, format!("{} alerts", attention(id, s)));
+                        ui.colored_label(GOLD, plural(attention(id, s), "alert"));
                     }
                 });
                 ui.add_space(5.);
@@ -1289,10 +1318,14 @@ impl App {
             .unwrap_or(0);
         let host = self.prefs.host_label(&self.servers[id].host);
         ui.horizontal_wrapped(|ui| {
-            ui.add_sized(
-                [ui.available_width().min(260.), 36.],
-                egui::Label::new(Text::new(&row.panes[index].title).strong()).truncate(),
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width().min(260.), 36.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(Text::new(&row.panes[index].title).strong()).truncate())
+                },
             )
+            .inner
             .on_hover_text(format!("{} / {}", host, row.panes[index].title));
             let label = |pane: &Pane| format!("@{}  %{}", pane.window, pane.pane);
             egui::ComboBox::from_id_salt(("panes", row.key))
@@ -1531,6 +1564,13 @@ impl App {
             }
         });
         self.chooser_open |= menu.inner.is_some();
+        let label = match self.live_pane(key) {
+            Some(pane) => format!("Actions for {}", pane.title),
+            None => "Session actions".into(),
+        };
+        menu.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
+        });
         menu.response.on_hover_text("Session actions");
     }
 
@@ -1601,18 +1641,14 @@ impl App {
             })
             .filter(|row| self.scope.includes(row.key.host, row.pinned, row.needs))
             .collect();
-        rows.sort_by_key(|row| !row.pinned);
+        // Stable, so equal rows keep their host and session order.
+        rows.sort_by_key(|row| (!row.needs, !row.pinned));
         let keys: Vec<_> = rows.iter().map(|row| row.key).collect();
         let previous_selection = self.preview_key;
         self.preview_key = selection(self.preview_key, &keys);
         if rows.is_empty() {
             self.watch = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("No matching sessions");
-                if self.scope.can_clear(&self.filter) && ui.button("Show all sessions").clicked() {
-                    self.home(None);
-                }
-            });
+            self.empty_state(ui);
             return;
         }
         let navigation = std::mem::take(&mut self.navigation);
@@ -1672,15 +1708,18 @@ impl App {
                             } else {
                                 Text::new("☆").color(DIM)
                             };
-                            if ui
+                            let action = if row.pinned { "Unpin" } else { "Pin" };
+                            let star = ui
                                 .add_sized([36., 36.], egui::Button::new(star).frame(false))
-                                .on_hover_text(if row.pinned {
-                                    "Unpin session"
-                                } else {
-                                    "Pin session"
-                                })
-                                .clicked()
-                            {
+                                .on_hover_text(format!("{action} session"));
+                            star.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    format!("{action} {}", pane.title),
+                                )
+                            });
+                            if star.clicked() {
                                 toggle(&mut self.servers[key.host].favorites, key.session);
                             }
                             self.session_actions(ui, key);
@@ -1720,6 +1759,7 @@ impl App {
                     false
                 }
             });
+        let mut new_session = false;
         ui.horizontal_wrapped(|ui| {
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
@@ -1732,7 +1772,21 @@ impl App {
             if !self.filter.is_empty() && ui.button("Clear").clicked() {
                 self.filter.clear();
             }
+            // A host page has its own button beside Refresh.
+            if self.scope.host().is_none() {
+                let ready = (0..self.servers.len()).any(|id| self.can_create(id));
+                new_session = ui
+                    .add_enabled(ready, egui::Button::new("+ Session"))
+                    .on_hover_text(format!("{}+Shift+{}", mini::OPEN_MOD, self.session_key()))
+                    .on_disabled_hover_text(
+                        "Needs a connected host with no pending request or creation",
+                    )
+                    .clicked();
+            }
         });
+        if new_session {
+            self.new_session(ui.ctx());
+        }
         let mut task = None;
         let mut disconnect = None;
         let mut edit = false;
@@ -2127,33 +2181,7 @@ impl App {
                 self.open_find(key, ctx);
             }
         } else if new_session {
-            if self.mini.is_some() {
-                self.resize(ctx);
-            }
-            let target = self
-                .workspace
-                .focus
-                .map(|k| k.host)
-                .or(self.scope.host())
-                .or_else(|| {
-                    self.servers
-                        .iter()
-                        .position(|s| s.online() && !s.busy && s.creation.is_none())
-                });
-            if self.create != target {
-                self.name.clear();
-            }
-            self.home(target);
-            if let Some(id) = target
-                .filter(|&id| self.servers[id].online() && self.servers[id].creation.is_none())
-            {
-                self.create = Some(id);
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("new-session-name")));
-            } else {
-                self.notice.warn(
-                    "Connect to a host and resolve any pending creation before starting a session.",
-                );
-            }
+            self.new_session(ctx);
         } else if close {
             if let Some(key) = current {
                 if self.mini.is_some() {
@@ -2162,6 +2190,42 @@ impl App {
                 self.detach(key);
             }
         }
+    }
+
+    fn new_session(&mut self, ctx: &egui::Context) {
+        if self.mini.is_some() {
+            self.resize(ctx);
+        }
+        let target = self
+            .workspace
+            .focus
+            .map(|k| k.host)
+            .or(self.scope.host())
+            .or_else(|| {
+                self.servers
+                    .iter()
+                    .position(|s| s.online() && !s.busy && s.creation.is_none())
+            });
+        if self.create != target {
+            self.name.clear();
+        }
+        self.home(target);
+        if let Some(id) =
+            target.filter(|&id| self.servers[id].online() && self.servers[id].creation.is_none())
+        {
+            self.create = Some(id);
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("new-session-name")));
+        } else {
+            self.notice.warn(
+                "Connect to a host and resolve any pending creation before starting a session.",
+            );
+        }
+    }
+
+    // The count and the list it opens always agree. History stays in the sidebar.
+    fn show_attention(&mut self) {
+        self.home(None);
+        self.scope = Scope::Attention;
     }
 
     pub(crate) fn open_find(&mut self, key: Key, ctx: &egui::Context) {
@@ -2373,7 +2437,6 @@ impl App {
             .enumerate()
             .map(|(id, s)| attention(id, s))
             .sum();
-        let changes: usize = self.servers.iter().map(|s| s.changes.len()).sum();
         let in_terminal = self.workspace.primary.is_some();
         if in_terminal {
             egui::TopBottomPanel::top("terminal-tools")
@@ -2389,20 +2452,22 @@ impl App {
                         let width = ui.available_width();
                         let wide = width >= 660.;
                         let info = format!(
-                            "MuxRoost v{} · {total} panes · {needs} alerts · {changes} changed",
-                            env!("CARGO_PKG_VERSION")
+                            "MuxRoost v{} · {} · {}",
+                            env!("CARGO_PKG_VERSION"),
+                            plural(total, "pane"),
+                            plural(needs, "alert")
                         );
                         if wide
                             && ui
-                                .button(Text::new(format!("{needs} alerts")).color(if needs > 0 {
+                                .button(Text::new(plural(needs, "alert")).color(if needs > 0 {
                                     GOLD
                                 } else {
                                     DIM
                                 }))
-                                .on_hover_text(format!("Notification history\n{info}"))
+                                .on_hover_text(format!("Show sessions that need attention\n{info}"))
                                 .clicked()
                         {
-                            self.dialog = Some(Dialog::History);
+                            self.show_attention();
                         }
                         // Reserve the right edge before the tab scroller measures long titles.
                         let tabs_width = (ui.available_width()
@@ -2451,19 +2516,18 @@ impl App {
                         }
                         theme::mark(ui);
                         ui.label(Text::new("MuxRoost").size(17.).strong().color(MINT));
-                        ui.label(format!("{total} panes"));
+                        ui.label(plural(total, "pane"));
                         if ui
-                            .button(Text::new(format!("{needs} alerts")).color(if needs > 0 {
+                            .button(Text::new(plural(needs, "alert")).color(if needs > 0 {
                                 GOLD
                             } else {
                                 DIM
                             }))
-                            .on_hover_text("Notification history")
+                            .on_hover_text("Show sessions that need attention")
                             .clicked()
                         {
-                            self.dialog = Some(Dialog::History);
+                            self.show_attention();
                         }
-                        ui.label(format!("{changes} changed"));
                         if theme::icon_button(ui, theme::Icon::Mini, "Mini")
                             .on_hover_text(self.shortcut(0))
                             .clicked()
