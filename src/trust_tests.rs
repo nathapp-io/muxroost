@@ -2,7 +2,7 @@ use super::*;
 use notice::Kind;
 use sessions::Key;
 
-fn host() -> Host {
+pub(crate) fn host() -> Host {
     Host {
         alias: "fixture.invalid".into(),
         port: None,
@@ -11,7 +11,7 @@ fn host() -> Host {
     }
 }
 
-fn pane(session: u64, event: &str) -> Pane {
+pub(crate) fn pane(session: u64, event: &str) -> Pane {
     Pane {
         server: 42,
         started: 53,
@@ -27,7 +27,7 @@ fn pane(session: u64, event: &str) -> Pane {
     }
 }
 
-fn reply(app: &mut App, rows: Result<Vec<Pane>, &str>) {
+pub(crate) fn reply(app: &mut App, rows: Result<Vec<Pane>, &str>) {
     app.tx
         .send(Reply {
             id: 0,
@@ -40,13 +40,13 @@ fn reply(app: &mut App, rows: Result<Vec<Pane>, &str>) {
     app.sync(&egui::Context::default());
 }
 
-fn app(save: bool) -> App {
+pub(crate) fn app(save: bool) -> App {
     let mut app = App::empty(Preferences::default(), vec![], String::new());
     app.add(host(), save);
     app
 }
 
-fn sample() -> Vec<Pane> {
+pub(crate) fn sample() -> Vec<Pane> {
     vec![
         pane(1, "waiting:claude-auto"),
         Pane {
@@ -112,7 +112,6 @@ fn recovery_does_not_report_changes_from_the_outage() {
     changed.activity = 99;
     reply(&mut app, Ok(vec![changed.clone()]));
     assert!(app.notifications.is_empty());
-    assert!(app.servers[0].changes.is_empty());
     assert_eq!(counts(&app), (1, 1));
     // The timer restarts because the gap was not observed.
     let since = app.servers[0].timers[&Key::of(0, &changed)].1;
@@ -220,7 +219,7 @@ fn settings_saved_by_older_versions_still_load() {
     assert!(prefs.pins.is_empty() && prefs.mutes.is_empty() && !prefs.quiet);
 }
 
-fn painted(app: &mut App) -> String {
+pub(crate) fn painted(app: &mut App) -> String {
     let ctx = egui::Context::default();
     let mut text = String::new();
     for _ in 0..3 {
@@ -305,7 +304,7 @@ fn reconnect_is_offered_only_for_the_original_live_session() {
     assert!(!app.tabs.get_mut(&key).unwrap().live());
 }
 
-fn position(ctx: &egui::Context, app: &mut App, label: &str) -> egui::Pos2 {
+pub(crate) fn position(ctx: &egui::Context, app: &mut App, label: &str) -> egui::Pos2 {
     fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
         match shape {
             egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.),

@@ -2,6 +2,7 @@ mod alerts;
 mod connect;
 mod dashboard;
 mod desktop;
+mod empty;
 mod find;
 mod fonts;
 mod lifecycle;
@@ -49,7 +50,6 @@ struct Server {
     muted: HashSet<u64>,
     server_identity: Option<(u64, u64)>,
     favorites: HashSet<u64>,
-    changes: HashSet<u64>,
     last_seen: Option<Instant>,
     // Set when the profile is forgotten, so its pins stay visible but unsaved.
     forgotten: bool,
@@ -85,7 +85,6 @@ impl Server {
             muted: HashSet::new(),
             server_identity: None,
             favorites: HashSet::new(),
-            changes: HashSet::new(),
             last_seen: None,
             forgotten: false,
         }
@@ -103,7 +102,6 @@ impl Server {
         if self.server_identity != identity {
             self.favorites.clear();
             self.muted.clear();
-            self.changes.clear();
             self.server_identity = identity;
         }
     }
@@ -168,16 +166,8 @@ impl Server {
             self.timers.clear();
         }
         sessions::update_history(self.slot, &self.panes, &rows, &mut self.history);
-        let old: HashMap<_, _> = self.panes.iter().map(|p| (p.window, p.activity)).collect();
         let identity = rows.first().map(|p| (p.server, p.started));
         self.adopt(identity);
-        for p in &rows {
-            if old.get(&p.window).is_some_and(|v| *v != p.activity) {
-                self.changes.insert(p.window);
-            }
-        }
-        self.changes
-            .retain(|window| rows.iter().any(|p| p.window == *window));
         self.muted
             .retain(|session| rows.iter().any(|p| p.session == *session));
         self.favorites
@@ -794,7 +784,6 @@ impl App {
             self.watch = None;
             return;
         }
-        self.servers[id].changes.remove(&pane.window);
         self.serial += 1;
         self.watch = Some(Watch {
             id,
@@ -836,7 +825,6 @@ impl App {
                 w.snapshot.clone_from(text);
                 w.at = Some(reply.at);
                 w.failed = false;
-                self.servers[w.id].changes.remove(&w.pane.window);
             }
             Err(_) if w.at.is_some() => w.failed = true,
             Err(e) => {
@@ -1050,7 +1038,6 @@ impl App {
                     // mutes and cooldowns, but baseline the first recovered sample.
                     // The last rows stay visible as stale until a poll succeeds.
                     s.alerts.reset_baseline();
-                    s.changes.clear();
                     s.timers.clear();
                     if reason == "No server" {
                         s.inventory.get_mut().take();
@@ -1260,6 +1247,8 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod trust_tests;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(test)]
 mod tests {

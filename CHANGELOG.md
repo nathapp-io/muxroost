@@ -7,6 +7,12 @@
 - Save stars and mutes for saved profiles and the default local host across restarts.
 - Add **Reconnect** to disconnected terminal tabs in the full workspace and Mini.
 - Show messages and errors in the terminal workspace and Mini as well as the dashboard.
+- List waiting and error sessions first on the dashboard, followed by pinned sessions. The selected session stays selected when the order changes.
+- Open the sessions that need attention from the alerts count. Notification history stays in the sidebar and Settings.
+- Show how long each session has been in its current state in the Status column.
+- Explain empty lists and offer **Retry** for each host that cannot be reached.
+- Offer **+ Session** in every dashboard view.
+- Remove the count of changed windows from the toolbar.
 
 ## 0.4.0
 
