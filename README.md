@@ -6,7 +6,7 @@ Monitor local and remote tmux sessions from a Linux or macOS desktop. Preview on
 
 ## Install MuxRoost 0.4.0
 
-Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). Choose Linux x86_64 or macOS Apple silicon. For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
+Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). Choose Linux x86_64 or macOS. For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
 
 ```sh
 sha256sum -c muxroost-Linux-x86_64.tar.gz.sha256
@@ -17,7 +17,7 @@ sh install.sh
 
 Quit any old instance first. Open **MuxRoost** from Applications or run `~/.local/bin/muxroost`. The installer replaces the per-user MuxRoost executable, icon and launcher. No sudo is needed. To run without installing, use `./muxroost` in the extracted directory. Verify the version in Settings. Install tmux on each machine whose sessions you want to monitor, including this computer for local sessions. Linux requires OpenSSH, OpenGL, and the desktop's keyboard libraries including libxkbcommon-x11-0 for X11. On Ubuntu 24.04, install GTK 3, Ayatana AppIndicator and the notification utility with `sudo apt install libgtk-3-0t64 libayatana-appindicator3-1 libnotify-bin`. GNOME also needs a panel extension that supports AppIndicator.
 
-On macOS, check the corresponding checksum with `shasum -a 256 -c *.sha256`, expand the tarball and run `sh install.sh` from the package directory.
+On macOS 11 or later, one universal archive supports Apple silicon and Intel Macs. The published 0.4.0 previews support Apple silicon only. Check the corresponding checksum with `shasum -a 256 -c *.sha256`, expand the tarball and run `sh install.sh` from the package directory.
 
 **macOS Gatekeeper warning** — Both preview and stable builds use ad hoc signing. They lack a Developer ID signature and Apple notarization. Gatekeeper may block the downloaded app or report an unidentified developer. Keep your security settings enabled. You can also build locally from reviewed source.
 
@@ -163,6 +163,13 @@ cargo test --locked
 cargo run --locked
 cargo build --release --locked
 sh scripts/package.sh
+```
+
+This packages the app for the computer you build on. For a macOS archive that runs on both Apple silicon and Intel, replace the build command with these.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+sh scripts/build-universal.sh
 ```
 
 To uninstall, remove only the installed MuxRoost files. Linux paths are `~/.local/bin/muxroost`, `applications/muxroost.desktop` and the icons `muxroost.svg`, `muxroost-busy.svg`, `muxroost-attention.svg` and `muxroost-agent-*.svg` in `icons/hicolor/scalable/apps/`. The launcher and icons are under your data directory (default `~/.local/share`). On macOS remove `~/Applications/MuxRoost.app`. Follow the integration guide to remove any hooks you added.

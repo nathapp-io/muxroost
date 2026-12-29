@@ -6,9 +6,9 @@ cd dist
 shopt -s nullglob
 archives=(muxroost-*.tar.gz)
 linux=muxroost-Linux-x86_64.tar.gz
-mac=(muxroost-Darwin-*.tar.gz)
-if [[ ${#archives[@]} != 2 || ! -f "$linux" || ${#mac[@]} != 1 ]]; then
-  echo "::error::Expected one Linux and one macOS archive"
+mac=muxroost-Darwin-universal.tar.gz
+if [[ ${#archives[@]} != 2 || ! -f "$linux" || ! -f "$mac" ]]; then
+  echo "::error::Expected one Linux and one universal macOS archive"
   exit 1
 fi
 files=()

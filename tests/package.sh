@@ -1,14 +1,14 @@
 #!/bin/sh
 # Verify the archive produced by scripts/package.sh without touching a user's install.
 set -eu
-name="muxroost-$(uname -s)-$(uname -m)"
+name=$(sh scripts/package-name.sh)
 (cd dist && shasum -a 256 -c "$name.tar.gz.sha256")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 tar -xzf "dist/$name.tar.gz" -C "$work"
 pkg="$work/$name"
-cmp target/release/muxroost "$pkg/muxroost"
+cmp "${CARGO_TARGET_DIR:-target}/release/muxroost" "$pkg/muxroost"
 test -x "$pkg/install.sh"
 cmp example.toml "$pkg/example.toml"
 test ! -e "$pkg/muxroost.toml"
@@ -59,6 +59,14 @@ for pass in clean reinstall; do
             test -s "$app/Contents/Resources/MuxRoost.icns"
             cmp assets/shell-owl.png "$app/Contents/Resources/ShellOwlTemplate.png"
             cmp "$pkg/MuxRoost.app/Contents/MacOS/muxroost" "$binary"
+            test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 11.0
+            if test "${1:-}" = --universal; then
+                lipo "$binary" -verify_arch arm64 x86_64
+                for arch in arm64 x86_64; do
+                    codesign --verify --strict --architecture "$arch" "$app"
+                    test "$(otool -arch "$arch" -l "$binary" | awk '/minos|^ *version [0-9]/ {print $2; exit}')" = 11.0
+                done
+            fi
             ;;
         *) exit 1 ;;
     esac
