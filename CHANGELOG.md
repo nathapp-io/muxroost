@@ -1,5 +1,12 @@
 # MuxRoost changelog
 
+## 0.5.1
+
+The app works the same as 0.5.0. If you already run 0.5.0, you do not need to update.
+
+- Correct links in the documentation.
+- Downloads from 0.4.0-preview.2 to 0.5.0 are no longer published. Use this version instead.
+
 ## 0.5.0
 
 Read more without opening a terminal, type with input methods, and fit more hosts on screen. A click in Mini now opens the terminal there instead of the full window.
