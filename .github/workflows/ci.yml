@@ -10,7 +10,7 @@ on:
         type: choice
         required: true
         default: macos
-        options: [linux, macos, both]
+        options: [linux, macos, macos-intel, both]
   workflow_call:
     inputs:
       release_tag:
@@ -28,11 +28,14 @@ jobs:
       matrix:
         # Release callers and manual runs select explicitly. Normal PRs and
         # feature pushes use Linux. A push to main verifies both platforms.
+        # Set the repository variable MACOS_RUNNER to intel when Apple silicon
+        # runners are unavailable. Both kinds build the same universal app.
         os: >-
           ${{ fromJSON(
-            inputs.platform == 'macos' && '["macos-latest"]' ||
+            inputs.platform == 'macos-intel' && '["macos-15-intel"]' ||
+            inputs.platform == 'macos' && format('["{0}"]', vars.MACOS_RUNNER == 'intel' && 'macos-15-intel' || 'macos-latest') ||
             inputs.platform == 'linux' && '["ubuntu-24.04"]' ||
-            (inputs.platform == 'both' || github.ref == 'refs/heads/main') && '["ubuntu-24.04","macos-latest"]' ||
+            (inputs.platform == 'both' || github.ref == 'refs/heads/main') && format('["ubuntu-24.04","{0}"]', vars.MACOS_RUNNER == 'intel' && 'macos-15-intel' || 'macos-latest') ||
             '["ubuntu-24.04"]'
           ) }}
     runs-on: ${{ matrix.os }}
@@ -68,7 +71,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libayatana-appindicator3-1 dbus-x11 tmux zsh libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libgl1-mesa-dri xvfb xauth xdotool openbox xterm x11-utils wmctrl
       - name: macOS dependencies
         if: runner.os == 'macOS'
-        run: command -v tmux || brew install tmux
+        timeout-minutes: 15
+        run: sh scripts/ci-tmux.sh /usr/local/bin
       - run: rustup default stable
       - run: MUXROOST_DISPOSABLE=1 TMUX_TMPDIR="$(mktemp -d)" cargo test --all-targets --locked
       - name: Verify SSH recovery and host-key checks over private pipes
