@@ -50,7 +50,7 @@ Both preview and stable releases require successful Linux and macOS builds. The 
 For a failed build, rerun failed jobs in Actions. To rebuild both platforms before publication, run the workflow against an existing preview tag that includes the combined workflow.
 
 ```sh
-gh workflow run release.yml --ref v0.4.0-preview.3
+gh workflow run release.yml --ref v0.6.0-preview.1
 ```
 
 Check for an unfinished draft before retrying a failed upload. Never move a published tag or try to add assets to an immutable release. Use a new version and tag for any correction. Run `bash tests/release.sh` on Linux to test publication with a simulated GitHub CLI.

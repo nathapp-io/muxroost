@@ -13,20 +13,24 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 1. Repository | Public nathapp-io/muxroost, README, Cargo, ignore rules, contribution guide and CI | Initialized |
 | 2. Architecture | Native Rust application, OpenSSH transport, terminal architecture below | Selected for prototype |
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
-| 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#21](https://github.com/nathapp-io/muxroost/issues/21) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
+| 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#11](https://github.com/nathapp-io/muxroost/issues/11) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
+
+## 0.5.1 release checks
+
+0.5.1 has the same application code as 0.5.0 and corrects links in the documentation. The checks recorded for 0.5.0 below still apply. The Release workflow verifies both platform packages before publication.
 
 ## 0.5.0 release checks
 
-0.5.0 contains [#37](https://github.com/nathapp-io/muxroost/pull/37), [#38](https://github.com/nathapp-io/muxroost/pull/38) and [#39](https://github.com/nathapp-io/muxroost/pull/39). Checked on 29 December 2026 on Apple silicon with macOS 26.5.2.
+0.5.0 contains PR 37, PR 38 and PR 39. Checked on 29 December 2026 on Apple silicon with macOS 26.5.2.
 
-- **Passed by hand** — The maintainer used a build of `5cdcc3a` over VNC. Pinyin committed the chosen characters to the shell and a held key repeated in Vim.
+- **Passed by hand** — The maintainer used a build of `187b19f` over VNC. Pinyin committed the chosen characters to the shell and a held key repeated in Vim.
 - **Passed, no window** — The app code ran against disposable SSH and tmux servers with synthetic clicks and typing: cut and restore the connection, reconnect, type, and create a session on one of two hosts.
 - **Accepted behavior** — Switching terminals during a composition can continue the same word in the next terminal. Nothing is sent before it is confirmed.
 - **Not tested** — fcitx and ibus on X11 and Wayland, accents typed on an Apple keyboard, and dragging the preview divider with a trackpad. Native desktop checks waived for 0.4.0 remain open.
 
 ## 0.4.1 release checks
 
-0.4.1 contains [#36](https://github.com/nathapp-io/muxroost/pull/36) and [#40](https://github.com/nathapp-io/muxroost/pull/40). The regression test for #40 opens each terminal menu, types and pastes, and fails without the fix. On 29 December 2026 the app code also passed the disposable SSH and tmux run used for 0.4.0, with synthetic clicks and typing and no window. Native desktop checks waived for 0.4.0 remain open.
+0.4.1 contains PR 36 and PR 40. The regression test for PR 40 opens each terminal menu, types and pastes, and fails without the fix. On 29 December 2026 the app code also passed the disposable SSH and tmux run used for 0.4.0, with synthetic clicks and typing and no window. Native desktop checks waived for 0.4.0 remain open.
 
 ## 0.4.0 stable release scope
 
@@ -40,7 +44,7 @@ The maintainer chose ad hoc macOS signing for this stable release on 28 December
 
 ### Latest regression results on 28 December 2026
 
-The following acceptance runs used local builds based on `b1b765b` with the changes prepared for 0.4.0. Those builds still displayed preview.3. The [Release workflow](https://github.com/nathapp-io/muxroost/actions/workflows/release.yml) verifies the stable tag and both platform packages before publication.
+The following acceptance runs used local builds based on `b8bc5ae` with the changes prepared for 0.4.0. Those builds still displayed preview.3. The [Release workflow](https://github.com/nathapp-io/muxroost/actions/workflows/release.yml) verifies the stable tag and both platform packages before publication.
 
 - **OpenCode compatibility passed.** Live `opencode-go/deepseek-v4.1-flash` turns with OpenCode 1.18.35 on Linux and OpenCode 2.0.27 on macOS updated the intended tmux pane. Linux also passed with copies of the existing RTK and Superpowers plugins configured in a temporary profile. OpenCode 2 now subscribes to its async event stream. Standalone command mode returned to idle before exit. Interactive permission approval produced waiting → working → idle and cancellation returned to idle. Use `--standalone` on 2.x.
 - **Linux** passed the 165 enabled Rust tests, four separately enabled tests, hook fixtures, tmux, X11 focus and external handoff, formatting, Clippy, locked build and mock release tests. Ubuntu reported a SIGSYS crash in a disposable SSH worker despite the SSH assertions passing. An independent Python desktop accessibility probe crashed in AT-SPI. Avoid repeating these probes on the live desktop pending investigation.
@@ -51,18 +55,18 @@ The following acceptance runs used local builds based on `b1b765b` with the chan
 
 ### Reliability and Intel checks on 29 December 2026
 
-These cover the changes merged after the 28 December runs, in [#31](https://github.com/nathapp-io/muxroost/pull/31), [#32](https://github.com/nathapp-io/muxroost/pull/32), [#33](https://github.com/nathapp-io/muxroost/pull/33) and [#34](https://github.com/nathapp-io/muxroost/pull/34). Apple silicon, macOS 26.5.2.
+These cover the changes merged after the 28 December runs, in PR 31, PR 32, PR 33 and PR 34. Apple silicon, macOS 26.5.2.
 
 - **Passed, real app window on a locked screen** — A private OpenSSH server on the same Mac was stopped and restarted. Sessions became stale in 3.0 seconds, the alert stayed visible, monitoring recovered without input and both jobs kept their PIDs. A star and a mute placed in the settings file loaded at launch and were saved again.
 - **Passed, no window** — The app code ran with synthetic clicks and typing against real SSH and tmux. Reconnect attached to the same session, accepted typing at once and sent none of the input from the outage. **+ Session** created a session only on the selected host. A stale session kept its alert in the tray menu text.
 - **Passed, Intel code through Rosetta** — 191 enabled Rust tests, and the packaged executable monitored 30 disposable sessions. Both architectures have valid ad hoc signatures and a minimum of macOS 11.
 - **Passed, Intel hardware** — A GitHub runner with a Core i7-8700B and macOS 15.8.3 passed 193 enabled Rust tests, the hook, plugin and tmux checks, and the package test. The packaged executable listed 30 panes in 1.32 seconds and all jobs survived. CPU averaged 3.5% of one core over 20 seconds on that virtual machine, above the 2% idle target. Physical Intel desktops have no idle measurement.
 - **Not tested** — macOS 11, native keyboard focus after Reconnect, the appearance of the menu bar menu and a real network interruption.
-- **Terminal start on macOS** — `openpty` was refused with ENXIO in 21 of about 217,000 attempts while eight separate processes opened terminals, and never for one process alone. One retry succeeded every time. The lock added in #33 could not cover other processes such as tmux, so a short retry replaces it. `tests/agent-events.mjs` still fails occasionally on a busy Mac.
+- **Terminal start on macOS** — `openpty` was refused with ENXIO in 21 of about 217,000 attempts while eight separate processes opened terminals, and never for one process alone. One retry succeeded every time. The lock added in PR 33 could not cover other processes such as tmux, so a short retry replaces it. `tests/agent-events.mjs` still fails occasionally on a busy Mac.
 
 ### macOS acceptance on 28 December 2026
 
-Apple silicon, macOS 26.5.2, tmux 3.7c, Cargo 1.101.0. Built an unpublished copy of `b1b765b` with the local Claude progress and Codex hook changes. Archive SHA-256 `20159c2cbbc3e075992067571f8c3d7fd39ba9ba8f728f54100cd7a540656c29`. Installed app executable SHA-256 `5e33f8758b302a4e3b01097e40e4a49ccbf648af68757fa0e7ce0c8073180973`.
+Apple silicon, macOS 26.5.2, tmux 3.7c, Cargo 1.101.0. Built an unpublished copy of `b8bc5ae` with the local Claude progress and Codex hook changes. Archive SHA-256 `20159c2cbbc3e075992067571f8c3d7fd39ba9ba8f728f54100cd7a540656c29`. Installed app executable SHA-256 `5e33f8758b302a4e3b01097e40e4a49ccbf648af68757fa0e7ce0c8073180973`.
 
 - **Passed** — All 162 enabled Rust tests, the separate font test, Python and JavaScript hooks, disposable tmux, formatting, Clippy and the locked release build. Two private Linux SSH fixture tests remained ignored. The macOS build warned about the deprecated notification presentation option.
 - **Passed** — Archive checksum, ad hoc signature, temporary-home installation and reinstall. The ten-second smoke test reported the first 30-pane inventory query in 3.70 seconds and all 30 jobs survived termination. This measures query completion only.
@@ -73,7 +77,7 @@ Apple silicon, macOS 26.5.2, tmux 3.7c, Cargo 1.101.0. Built an unpublished copy
 
 ### Linux acceptance on 28 December 2026
 
-Ubuntu 24.04.5 x86_64, tmux 3.4, Xvfb with Openbox, xterm 390 and notify-send 0.8.3. Local release build of `b1b765b` with the release scope edits above. Executable SHA-256 `3d39eac5f0141dff20ef181f9bc153501ecd90e89a2a7d2911817bf25478ac0f`. This package was not published.
+Ubuntu 24.04.5 x86_64, tmux 3.4, Xvfb with Openbox, xterm 390 and notify-send 0.8.3. Local release build of `b8bc5ae` with the release scope edits above. Executable SHA-256 `3d39eac5f0141dff20ef181f9bc153501ecd90e89a2a7d2911817bf25478ac0f`. This package was not published.
 
 - All 165 enabled Rust tests passed. The four ignored tests passed separately with fonts, private OpenSSH pipes and xterm. Hook, agent event, tmux, formatting, Clippy, release build, mock publishing and X11 focus checks passed. SSH recovery and input discard used simulated interruptions.
 - The package passed checksum, executable comparison, temporary installation and reinstall. The installed app queried 30 panes in 0.20 seconds. All 30 jobs survived termination after the ten-second smoke test.
@@ -93,16 +97,16 @@ After the fix, two live `codex --no-daemon` clients updated independent markers.
 
 ## 0.4.0-preview.3 release checks
 
-Both preview 2 builds passed, but GitHub rejected the second platform upload after the release became immutable. Preview 3 requires both builds to pass and both archive checksums to match before publishing all four files together. Verify both downloads against their published checksums. Carry forward the manual checks in [#10](https://github.com/nathapp-io/muxroost/issues/10) and [#21](https://github.com/nathapp-io/muxroost/issues/21).
+Both preview 2 builds passed, but GitHub rejected the second platform upload after the release became immutable. Preview 3 requires both builds to pass and both archive checksums to match before publishing all four files together. Verify both downloads against their published checksums. Carry forward the manual checks in [#10](https://github.com/nathapp-io/muxroost/issues/10) and [#11](https://github.com/nathapp-io/muxroost/issues/11).
 
 ## 0.4.0-preview.2 release checks
 
-Verification updated on 27 December 2026. The [Desktop workflow for 93ced0a](https://github.com/nathapp-io/muxroost/actions/runs/52056291889) passed on Ubuntu and macOS. The [secret scan for 93ced0a](https://github.com/nathapp-io/muxroost/actions/runs/52056291789) passed. The release workflow rebuilds and checks each platform from the version tag.
+Verification updated on 27 December 2026. The Desktop workflow for 73c7315 passed on Ubuntu and macOS. The secret scan for 73c7315 passed. The release workflow rebuilds and checks each platform from the version tag.
 
 | Check | Evidence | Remaining work |
 |---|---|---|
 | Settings and privacy | Regression tests covered blocked profile edits, restored settings, invalid launch files and exclusion of temporary profile data, preview text and event history from saved preferences. | Check the packaged app with a clean profile and an existing profile. |
-| Application and SSH | On Linux x86_64 at `93ced0a`, 164 Rust tests passed in the regular suite. Both private OpenSSH tests, the font test and xterm handoff under Xvfb passed separately. Live tmux inventory and agent event checks passed. | Check physical X11, Wayland and macOS desktops, real SSH interruptions and agent turns in [#21](https://github.com/nathapp-io/muxroost/issues/21). |
+| Application and SSH | On Linux x86_64 at `73c7315`, 164 Rust tests passed in the regular suite. Both private OpenSSH tests, the font test and xterm handoff under Xvfb passed separately. Live tmux inventory and agent event checks passed. | Check physical X11, Wayland and macOS desktops, real SSH interruptions and agent turns in [#11](https://github.com/nathapp-io/muxroost/issues/11). |
 | Distribution | CI verified the installed Linux package with 30 disposable panes and checked the installed macOS bundle and ad hoc signature. The release script passed against a mock publisher. | Check downloads on fresh machines, including Gatekeeper behavior, and verify the release tag and checksums in [#10](https://github.com/nathapp-io/muxroost/issues/10). |
 | Performance | The 26 December Linux X11 build passed the 30-pane inventory, idle CPU (0.293% of one core) and job survival (30/30) checks. Median time for 100 headless frames over seven release runs was 6.44 ms for Mini with 30 simulated sessions and 12.54 ms for a 140 × 42 terminal. | Measure native idle CPU and preview latency on the release build. Complete a 24-hour soak to assess memory growth and job survival. |
 
@@ -114,7 +118,7 @@ The separate 24-hour run was cancelled on request at 23:24 MYT on 26 December af
 
 ### Earlier performance evidence
 
-[PR #19](https://github.com/nathapp-io/muxroost/pull/19) recorded three five-minute runs on Ubuntu 24.04 with Xvfb and software rendering. Main-process CPU fell from 6.403% to 3.693% to [1.273% of one core](https://github.com/nathapp-io/muxroost/actions/runs/51625096914). All 30 tmux jobs survived each run. The last run recorded 101 inventory queries and RSS rose by 444 KiB. It met the idle CPU target in CI.
+PR 19 recorded three five-minute runs on Ubuntu 24.04 with Xvfb and software rendering. Main-process CPU fell from 6.403% to 3.693% to 1.273% of one core. All 30 tmux jobs survived each run. The last run recorded 101 inventory queries and RSS rose by 444 KiB. It met the idle CPU target in CI.
 
 Four local monitoring logs from 25 December ended when their monitored process exited. The longest covered 3 hours 18 minutes. None recorded a complete 24-hour session or a candidate binary checksum. Keep the physical desktop and full-day checks open.
 
@@ -127,7 +131,7 @@ Four local monitoring logs from 25 December ended when their monitored process e
 
 ## Implementation verification
 
-On 27 December 2026, review of the merged work for #2–#9 confirmed successful Desktop runs for [X11 focus and recovery](https://github.com/nathapp-io/muxroost/actions/runs/51588999270), [SSH recovery](https://github.com/nathapp-io/muxroost/actions/runs/51599551027), [tmux inventory and creation](https://github.com/nathapp-io/muxroost/actions/runs/51602667824), [terminal handoff](https://github.com/nathapp-io/muxroost/actions/runs/51605297353) and [agent events](https://github.com/nathapp-io/muxroost/actions/runs/51612638975). Record release-build reruns and the remaining P0–P4 checks below in [#21](https://github.com/nathapp-io/muxroost/issues/21).
+On 27 December 2026, review of the merged work for #2–#9 confirmed successful Desktop runs for X11 focus and recovery, SSH recovery, tmux inventory and creation, terminal handoff and agent events. Record release-build reruns and the remaining P0–P4 checks below in [#11](https://github.com/nathapp-io/muxroost/issues/11).
 
 ## P0 desktop acceptance
 
@@ -144,7 +148,7 @@ For [#4](https://github.com/nathapp-io/muxroost/issues/4), verify two real SSH d
 
 ## P2 inventory and creation acceptance
 
-The disposable tmux test in `scripts/verify.sh` covers identical session names on two sockets, linked and unlinked panes, a 30-pane inventory, stale server IDs and creation while a control-mode client is attached. Local fixtures bound previews to 100 lines and 64 KiB and simulate a committed session with a missing acknowledgement. Confirm the same cases across two real SSH hosts with server restart and connection loss in [#21](https://github.com/nathapp-io/muxroost/issues/21) for the work from #5 and #6.
+The disposable tmux test in `scripts/verify.sh` covers identical session names on two sockets, linked and unlinked panes, a 30-pane inventory, stale server IDs and creation while a control-mode client is attached. Local fixtures bound previews to 100 lines and 64 KiB and simulate a committed session with a missing acknowledgement. Confirm the same cases across two real SSH hosts with server restart and connection loss in [#11](https://github.com/nathapp-io/muxroost/issues/11) for the work from #5 and #6.
 
 ## P3 terminal acceptance
 
@@ -178,7 +182,7 @@ Check registration, conflicts, minimize and restore on X11, portal consent on Wa
 
 ## 0.3.0 redesign and terminal workspace
 
-**Phases 1–5 shipped in [0.3.0-preview.1](https://github.com/nathapp-io/muxroost/releases/tag/v0.3.0-preview.1). [Linux and macOS CI](https://github.com/nathapp-io/muxroost/actions/runs/51340928124) passed 52 tests each. Physical acceptance remains open.** Use the [interactive mockup](mockups/muxroost.html) for visual hierarchy and interactions. Follow the [implementation plan for phases 1–5](docs/superpowers/plans/2026-12-23-muxroost-redesign.md) in order. The mockup simulates hosts and restarts. Native behavior takes precedence over demo data.
+**Phases 1–5 shipped in [0.3.0-preview.1](https://github.com/nathapp-io/muxroost/releases/tag/v0.3.0-preview.1). Linux and macOS CI passed 52 tests each. Physical acceptance remains open.** Use the [interactive mockup](mockups/muxroost.html) for visual hierarchy and interactions. Follow the [implementation plan for phases 1–5](docs/superpowers/plans/2026-12-23-muxroost-redesign.md) in order. The mockup simulates hosts and restarts. Native behavior takes precedence over demo data.
 
 | Phase | Deliverable | Acceptance |
 |---|---|---|
