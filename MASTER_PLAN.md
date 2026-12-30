@@ -15,6 +15,15 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#21](https://github.com/nathapp-io/muxroost/issues/21) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## 0.5.0 release checks
+
+0.5.0 contains [#37](https://github.com/nathapp-io/muxroost/pull/37), [#38](https://github.com/nathapp-io/muxroost/pull/38) and [#39](https://github.com/nathapp-io/muxroost/pull/39). Checked on 29 December 2026 on Apple silicon with macOS 26.5.2.
+
+- **Passed by hand** — The maintainer used a build of `5cdcc3a` over VNC. Pinyin committed the chosen characters to the shell and a held key repeated in Vim.
+- **Passed, no window** — The app code ran against disposable SSH and tmux servers with synthetic clicks and typing: cut and restore the connection, reconnect, type, and create a session on one of two hosts.
+- **Accepted behavior** — Switching terminals during a composition can continue the same word in the next terminal. Nothing is sent before it is confirmed.
+- **Not tested** — fcitx and ibus on X11 and Wayland, accents typed on an Apple keyboard, and dragging the preview divider with a trackpad. Native desktop checks waived for 0.4.0 remain open.
+
 ## 0.4.1 release checks
 
 0.4.1 contains [#36](https://github.com/nathapp-io/muxroost/pull/36) and [#40](https://github.com/nathapp-io/muxroost/pull/40). The regression test for #40 opens each terminal menu, types and pastes, and fails without the fix. On 29 December 2026 the app code also passed the disposable SSH and tmux run used for 0.4.0, with synthetic clicks and typing and no window. Native desktop checks waived for 0.4.0 remain open.
