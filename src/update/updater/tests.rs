@@ -259,6 +259,57 @@ fn click(app: &mut crate::App, label: &str) {
 }
 
 #[test]
+fn leaving_settings_drops_the_restart_question() {
+    let key = crate::sessions::Key {
+        host: 0,
+        pid: 1,
+        started: 1,
+        session: 1,
+    };
+    type Leave = fn(&mut crate::App, crate::sessions::Key, &egui::Context);
+    let ways: [(&str, Leave); 3] = [
+        ("closed", |app, _, _| app.settings = false),
+        ("a terminal tab", |app, key, _| app.workspace.open(key)),
+        ("Mini", |app, _, ctx| app.resize(ctx)),
+    ];
+    for (way, leave) in ways {
+        let mut app = crate::App::empty(Default::default(), vec![], String::new());
+        app.prefs.check_updates = false;
+        app.updates.latest = Some(NEXT);
+        app.settings = true;
+        let ctx = egui::Context::default();
+        let tick = |app: &mut crate::App| {
+            let _ = ctx.run(Default::default(), |ctx| app.update_tick(ctx));
+        };
+        app.updates.phase = Phase::Confirm;
+        tick(&mut app);
+        assert_eq!(app.updates.phase, Phase::Confirm, "{way}");
+
+        let _ = ctx.run(Default::default(), |ctx| leave(&mut app, key, ctx));
+        tick(&mut app);
+        assert_eq!(app.updates.phase, Phase::Idle, "{way}");
+        // Which lets the automatic checks go on.
+        assert!(app.updates.wait(true, HOUR, SystemTime::now()).is_some());
+
+        // Nothing else depends on Settings being on screen.
+        for phase in [
+            Phase::Idle,
+            Phase::Checking,
+            Phase::Current,
+            Phase::Downloading,
+            Phase::Installing,
+            Phase::Done,
+            Phase::Failed("why".into()),
+            Phase::Stuck("why".into()),
+        ] {
+            app.updates.phase = phase.clone();
+            tick(&mut app);
+            assert_eq!(app.updates.phase, phase, "{way}");
+        }
+    }
+}
+
+#[test]
 fn a_download_that_panics_is_reported() {
     let rt = Runtime::new().unwrap();
     let mut updater = Updater::default();

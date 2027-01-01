@@ -10,6 +10,11 @@ use crate::{
 use std::process::Stdio;
 
 impl App {
+    // Mini and an open terminal each take its place without closing it.
+    pub(crate) fn settings_shown(&self) -> bool {
+        self.settings && self.mini.is_none() && self.workspace.primary.is_none()
+    }
+
     pub(crate) fn update_settings(&mut self, ui: &mut Ui) {
         // A question about a release that is no longer known is dropped.
         if self.updates.phase == Phase::Confirm && self.updates.latest.is_none() {

@@ -371,6 +371,11 @@ impl App {
 
     fn update_tick(&mut self, ctx: &egui::Context) {
         self.updates.receive();
+        // The restart question is asked in Settings. Left unanswered off screen,
+        // it would hold back the automatic checks.
+        if self.updates.phase == update::Phase::Confirm && !self.settings_shown() {
+            self.updates.phase = update::Phase::Idle;
+        }
         // A normal close saves preferences and stops the desktop bridge.
         if self.updates.schedule_restart() {
             ctx.send_viewport_cmd(Win::Close);
