@@ -4,7 +4,7 @@
 use super::package::{executable_in, Installed, Package};
 use std::{
     fs, io,
-    os::unix::process::CommandExt,
+    os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -54,8 +54,14 @@ fn install_within(
     if run_installer(package, places, limit) && matches_package(installed, package) {
         return Ok(());
     }
+    // Restoring an intact copy could fail on a full disk, and would block a retry.
+    let unchanged = "The update could not be installed. Your current version is unchanged.";
+    if untouched(installed, &backup) {
+        return Err(unchanged.into());
+    }
     Err(match replace(&backup, &installed.path) {
         Ok(()) => "The update could not be installed. Your previous version was restored.".into(),
+        Err(_) if untouched(installed, &backup) => unchanged.into(),
         Err(_) => format!(
             "The update failed and the previous version could not be restored. Its backup is at {}",
             backup.display()
@@ -112,12 +118,32 @@ fn matches_package(installed: &Installed, package: &Package) -> bool {
     same && (!installed.app || signed(&installed.path))
 }
 
+// Whether the installed copy is still the one that was backed up.
+fn untouched(installed: &Installed, backup: &Path) -> bool {
+    // The mode includes the file type, so a link put in its place does not match.
+    let read = |path: PathBuf| {
+        let mode = fs::symlink_metadata(&path).ok()?.mode();
+        Some((mode, fs::read(path).ok()?))
+    };
+    let now = read(installed.executable());
+    now.is_some()
+        && now == read(executable_in(backup, installed.app))
+        && (!installed.app || signed(&installed.path))
+}
+
 // Only macOS apps are signed.
 fn signed(app: &Path) -> bool {
-    Command::new("codesign")
-        .args(["--verify", "--strict"])
-        .arg(app)
+    let mut codesign = Command::new("codesign");
+    codesign.args(["--verify", "--strict"]).arg(app);
+    succeeds(codesign)
+}
+
+// Runs a tool without letting it read or write the app's terminal.
+fn succeeds(mut command: Command) -> bool {
+    command
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
 }
@@ -135,12 +161,16 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
         parent.join(format!(".{name}.{}.{suffix}", std::process::id()))
     };
     let (new, old) = (beside("update-new"), beside("update-old"));
-    // Leftovers would be merged into the new copy.
+    // A leftover would be merged into the new copy.
     remove(&new);
-    remove(&old);
+    // An interrupted run can leave `old` as the only copy of `to`.
+    if fs::symlink_metadata(to).is_ok() {
+        remove(&old);
+    } else {
+        let _ = fs::rename(&old, to);
+    }
     let result = copy(from, &new).and_then(|()| swap(&new, to, &old));
     remove(&new);
-    remove(&old);
     result
 }
 
@@ -150,9 +180,12 @@ fn swap(new: &Path, to: &Path, old: &Path) -> io::Result<()> {
         return Ok(());
     }
     fs::rename(to, old)?;
+    // If putting it back fails too, `old` is all that is left, so it stays.
     fs::rename(new, to).inspect_err(|_| {
         let _ = fs::rename(old, to);
-    })
+    })?;
+    remove(old);
+    Ok(())
 }
 
 // ditto keeps an app's signature intact. Elsewhere only tests copy directories.
@@ -166,9 +199,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     } else {
         return fs::copy(from, to).map(drop);
     };
-    let status = command.arg(from).arg(to).stdin(Stdio::null()).status()?;
-    status
-        .success()
+    command.arg(from).arg(to);
+    succeeds(command)
         .then_some(())
         .ok_or_else(|| io::Error::other("copy failed"))
 }
@@ -184,11 +216,12 @@ fn remove(path: &Path) {
 mod tests {
     use super::*;
     use crate::update::{package::installed, tests::Fixture, Version};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     const VERSION: Version = Version(9, 0, 0);
     const OLD: &str = "#!/bin/sh\necho \"muxroost 1.0.0\"\n";
     const RESTORED: &str = "The update could not be installed. Your previous version was restored.";
+    const UNCHANGED: &str = "The update could not be installed. Your current version is unchanged.";
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -300,6 +333,64 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn an_installer_that_changed_nothing_leaves_the_copy_alone() {
+        let fixture = Fixture::new("early-exit");
+        let (copy, places) = old_copy(&fixture, "linux");
+        let package = fetched(&fixture, "early-exit").await;
+        let before = fs::metadata(&copy.path).unwrap().ino();
+        let result = install(&package, &copy, &places);
+        assert_eq!(result, Err(UNCHANGED.into()));
+        assert_eq!(fs::metadata(&copy.path).unwrap().ino(), before);
+        assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD);
+    }
+
+    #[test]
+    fn changed_permissions_are_restored() {
+        let fixture = Fixture::new("permissions");
+        let (copy, places) = old_copy(&fixture, "linux");
+        let package = scripted(
+            &fixture,
+            "chmod 644 \"$HOME/.local/bin/muxroost\"\nexit 1\n",
+        );
+        assert_eq!(install(&package, &copy, &places), Err(RESTORED.into()));
+        assert_eq!(mode(&copy.path), 0o755);
+    }
+
+    // Where `replace` moves the previous `to` while it swaps.
+    fn moved_aside(to: &Path) -> PathBuf {
+        let name = to.file_name().unwrap().to_str().unwrap();
+        to.with_file_name(format!(".{name}.{}.update-old", std::process::id()))
+    }
+
+    #[test]
+    fn a_copy_left_aside_is_put_back_rather_than_deleted() {
+        let fixture = Fixture::new("aside");
+        let to = fixture.dir.join("App.app");
+        let old = moved_aside(&to);
+        let absent = fixture.dir.join("absent");
+        write(&old.join("program"), "only copy");
+        assert!(replace(&absent, &to).is_err());
+        assert_eq!(fs::read_to_string(to.join("program")).unwrap(), "only copy");
+
+        // With `to` in place, a leftover is just clutter.
+        write(&old.join("program"), "stale");
+        assert!(replace(&absent, &to).is_err());
+        assert_eq!(names(&fixture.dir), ["App.app"]);
+    }
+
+    #[test]
+    fn a_swap_that_fails_puts_the_previous_copy_back() {
+        let fixture = Fixture::new("rollback");
+        let to = fixture.dir.join("App.app");
+        write(&to.join("program"), "previous");
+        let absent = fixture.dir.join("absent");
+        assert!(swap(&absent, &to, &moved_aside(&to)).is_err());
+        assert_eq!(names(&fixture.dir), ["App.app"]);
+        assert_eq!(names(&to), ["program"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn a_failed_backup_stops_before_installing() {
         let fixture = Fixture::new("no-backup");
         let (copy, places) = old_copy(&fixture, "linux");
@@ -359,7 +450,9 @@ mod tests {
     fn a_failed_restore_names_the_backup() {
         let fixture = Fixture::new("no-restore");
         let (copy, places) = old_copy(&fixture, "linux");
-        let package = scripted(&fixture, "rm \"$HOME/../data/previous/muxroost\"\nexit 1\n");
+        // A file where the directory was stops the restore, even for root.
+        let script = "rm -r \"$HOME/.local/bin\"\necho > \"$HOME/.local/bin\"\nexit 1\n";
+        let package = scripted(&fixture, script);
         let backup = backup_path(&copy, &places);
         assert_eq!(
             install(&package, &copy, &places),
@@ -368,6 +461,7 @@ mod tests {
                 backup.display()
             ))
         );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), OLD);
     }
 
     #[test]
@@ -415,7 +509,7 @@ mod tests {
         let fixture = Fixture::new("quitting");
         let (copy, places) = old_copy(&fixture, "linux");
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let package = runtime.block_on(fetched(&fixture, "ok"));
+        let package = runtime.block_on(fetched(&fixture, "slow-install"));
         let path = copy.path.clone();
         let (started, running) = std::sync::mpsc::channel();
         runtime.spawn_blocking(move || {

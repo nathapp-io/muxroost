@@ -20,7 +20,10 @@ chmod 755 "$stage/$name/muxroost"
 target='"$HOME/.local/bin/muxroost"'
 {
     printf '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nmkdir -p "$HOME/.local/bin"\n'
+    # Long enough that a caller which does not wait is sure to be caught.
+    [ "$kind" != slow-install ] || printf 'sleep 1\n'
     case $kind in
+    early-exit) printf 'exit 1\n' ;;
     broken-install) printf 'echo broken > %s\nexit 1\n' "$target" ;;
     wrong-install) printf 'echo wrong > %s\n' "$target" ;;
     *)
