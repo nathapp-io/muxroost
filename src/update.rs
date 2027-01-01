@@ -1,5 +1,7 @@
 // Version rules for in-app updates, and asking GitHub for the newest release.
 
+pub(crate) mod package;
+
 use std::{fmt, io::ErrorKind, path::PathBuf, process::Stdio};
 use tokio::process::Command;
 
@@ -65,7 +67,8 @@ impl Source {
         const UNREACHABLE: &str = "Could not reach GitHub";
         let output = self
             .curl(20)
-            .args(["--output", "/dev/null", "--write-out", "%{redirect_url}"])
+            .args(["--fail", "--output", "/dev/null"])
+            .args(["--write-out", "%{redirect_url}"])
             .arg(format!("{}/latest", self.releases))
             .output()
             .await
@@ -99,6 +102,13 @@ impl Source {
             .kill_on_drop(true);
         command
     }
+
+    // For release files: follows GitHub to its file host, within 100 MiB.
+    fn download(&self) -> Command {
+        let mut command = self.curl(600);
+        command.args(["--fail", "--location", "--max-filesize", "104857600"]);
+        command
+    }
 }
 
 #[cfg(test)]
@@ -109,13 +119,13 @@ mod tests {
     const UNEXPECTED: &str = "GitHub returned an unexpected release";
 
     // A releases address backed by its own directory, which the fake curl reads.
-    struct Fixture {
-        dir: PathBuf,
-        source: Source,
+    pub(super) struct Fixture {
+        pub(super) dir: PathBuf,
+        pub(super) source: Source,
     }
 
     impl Fixture {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("muxroost-update-{}-{name}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
@@ -175,6 +185,40 @@ mod tests {
         assert_eq!(
             fixture.source.latest().await,
             Err("Could not reach GitHub".into())
+        );
+    }
+
+    fn args(command: &Command) -> Vec<&str> {
+        let args = command.as_std().get_args();
+        args.map(|arg| arg.to_str().unwrap()).collect()
+    }
+
+    // Dropping any of these would weaken HTTPS, .curlrc or time protections.
+    const SAFETY: [&str; 10] = [
+        "-q",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+    ];
+
+    #[test]
+    fn every_request_keeps_its_safety_arguments() {
+        let source = Source::default();
+        assert_eq!(args(&source.curl(20)), [&SAFETY[..], &["20"]].concat());
+    }
+
+    #[test]
+    fn package_downloads_are_limited() {
+        let download = ["600", "--fail", "--location", "--max-filesize", "104857600"];
+        assert_eq!(
+            args(&Source::default().download()),
+            [&SAFETY[..], &download].concat()
         );
     }
 

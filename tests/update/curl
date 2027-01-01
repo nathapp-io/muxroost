@@ -7,6 +7,7 @@ case " $* " in
 *) exit 90 ;;
 esac
 
+all=$*
 out=
 while [ "$#" -gt 1 ]; do
     [ "$1" = "--output" ] && out=$2
@@ -16,6 +17,8 @@ url=${1#https://fixture.invalid}
 
 case $url in
 */latest)
+    # Without --fail an HTTP error would pass for an answer.
+    case " $all " in *" --fail "*) ;; *) exit 90 ;; esac
     cat "${url%/latest}/redirect" 2>/dev/null || exit 22
     ;;
 *)
