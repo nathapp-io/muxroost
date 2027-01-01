@@ -458,12 +458,29 @@ fn settings_describe_each_update_state() {
         ],
         &["Update and restart"],
     );
+    // With no version to name, the link still leads to the releases.
     app.updates.latest = None;
     assert_shows(
         &mut app,
-        &["Could not reach GitHub", "Try again"],
-        &[AVAILABLE, "What's new"],
+        &["Could not reach GitHub", "Try again", "What's new"],
+        &[AVAILABLE],
     );
+}
+
+#[test]
+fn a_system_without_a_package_says_so() {
+    const NONE: &str = "No update is published for this system. See the release page.";
+    let mut app = settings_app();
+    app.updates.latest = Some(NEXT);
+    // As on Linux aarch64, where no copy counts as installed.
+    app.updates.published = false;
+    assert_shows(
+        &mut app,
+        &[AVAILABLE, "What's new", NONE],
+        &[NOT_INSTALLED, "Update and restart"],
+    );
+    app.updates.published = true;
+    assert_shows(&mut app, &[NOT_INSTALLED], &[NONE]);
 }
 
 #[test]

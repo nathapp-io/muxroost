@@ -1,6 +1,6 @@
 // The update rows in Settings, and the dot that marks the Settings buttons.
 
-use super::{updater::NOT_INSTALLED, Phase, Version};
+use super::{Phase, Version};
 use crate::{
     dashboard::primary,
     egui::{self, vec2, Response, Ui},
@@ -57,13 +57,13 @@ impl App {
         let installable = self.updates.installed.is_some();
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{version} is available"));
-            self.release_notes(ui, version);
+            self.release_notes(ui, Some(version));
             if installable && ui.add(primary("Update and restart")).clicked() {
                 self.updates.phase = Phase::Confirm;
             }
         });
         if !installable {
-            ui.label(NOT_INSTALLED);
+            ui.label(self.updates.not_installable());
         }
     }
 
@@ -104,8 +104,9 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if let Some(version) = latest {
                 ui.label(format!("{version} is available"));
-                self.release_notes(ui, version);
             }
+            // With no version known, this still leads to the releases.
+            self.release_notes(ui, latest);
             if ui.button("Try again").clicked() {
                 // Back to the warning, never straight into an install.
                 if latest.is_some() && self.updates.installed.is_some() {
@@ -117,7 +118,7 @@ impl App {
         });
     }
 
-    fn release_notes(&mut self, ui: &mut Ui, version: Version) {
+    fn release_notes(&mut self, ui: &mut Ui, version: Option<Version>) {
         if !ui.button("What's new").clicked() {
             return;
         }

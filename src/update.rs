@@ -100,8 +100,12 @@ impl Source {
             .ok_or_else(|| "GitHub returned an unexpected release".into())
     }
 
-    pub(crate) fn page(&self, version: Version) -> String {
-        format!("{}/tag/v{version}", self.releases)
+    // Without a version, the page of the newest release.
+    pub(crate) fn page(&self, version: Option<Version>) -> String {
+        match version {
+            Some(version) => format!("{}/tag/v{version}", self.releases),
+            None => format!("{}/latest", self.releases),
+        }
     }
 
     // -q must come first for curl to ignore .curlrc. Redirects stay on HTTPS.
@@ -168,7 +172,10 @@ mod tests {
         let fixture = Fixture::new("latest");
         let tag = format!("{}/tag/v0.6.0", fixture.source.releases);
         assert_eq!(fixture.latest_after(&tag).await, Ok(Version(0, 6, 0)));
-        assert_eq!(fixture.source.page(Version(0, 6, 0)), tag);
+        assert_eq!(fixture.source.page(Some(Version(0, 6, 0))), tag);
+        // With no version known, the newest release's page.
+        let latest = format!("{}/latest", fixture.source.releases);
+        assert_eq!(fixture.source.page(None), latest);
     }
 
     #[tokio::test]

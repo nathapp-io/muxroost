@@ -25,8 +25,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 const STOPPED: &str = "The update stopped unexpectedly";
-pub(crate) const NOT_INSTALLED: &str =
+const NOT_INSTALLED: &str =
     "This copy was not installed with install.sh. Download the new version from the release page.";
+const NOT_PUBLISHED: &str = "No update is published for this system. See the release page.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
@@ -54,6 +55,8 @@ pub(crate) struct Updater {
     // Only ever a release newer than this build.
     pub latest: Option<Version>,
     pub installed: Option<Installed>,
+    // Whether releases include a package for this system.
+    pub published: bool,
     // Known whenever `installed` is.
     pub places: Option<Places>,
     pub source: Source,
@@ -81,6 +84,7 @@ impl Default for Updater {
             phase: Phase::Idle,
             latest: None,
             installed: None,
+            published: package::asset(std::env::consts::OS, std::env::consts::ARCH).is_some(),
             places: None,
             source: Source::default(),
             args: vec![],
@@ -98,6 +102,15 @@ impl Default for Updater {
 impl Updater {
     pub(crate) fn available(&self) -> bool {
         self.latest.is_some()
+    }
+
+    // Why a copy with nothing recorded as installed cannot update itself.
+    pub(crate) fn not_installable(&self) -> &'static str {
+        if self.published {
+            NOT_INSTALLED
+        } else {
+            NOT_PUBLISHED
+        }
     }
 
     // Done counts too: the new version is installed and waits for a restart.
@@ -192,7 +205,7 @@ impl Updater {
     // What an install would replace, and with which release.
     fn target(&self) -> Result<(Version, Installed, Places), String> {
         let (Some(installed), Some(places)) = (&self.installed, &self.places) else {
-            return Err(NOT_INSTALLED.into());
+            return Err(self.not_installable().into());
         };
         running(installed, self.exe.clone())?;
         let version = self.latest.ok_or("There is no newer version to install")?;
