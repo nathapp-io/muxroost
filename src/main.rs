@@ -16,6 +16,7 @@ mod sidebar;
 mod split;
 mod terminal;
 mod theme;
+mod update;
 mod workspace;
 
 use dashboard::Scope;
@@ -29,8 +30,14 @@ use std::{
 };
 use terminal::Tab;
 
+// Also names the storage directory.
+const APP_NAME: &str = "MuxRoost";
+
 // A nonzero delay requests one egui frame and coalesces nearby replies.
 const REPLY_DELAY: Duration = Duration::from_millis(32);
+
+// A stuck notification service must not keep a closed app running.
+const NOTIFY_LIMIT: Duration = Duration::from_secs(5);
 
 // Presence snapshots the opt-in at dispatch. Keep it through disconnects
 // and failed inventories, even when the worker never returns a reply.
@@ -271,6 +278,9 @@ struct App {
     tx: mpsc::Sender<Reply>,
     rx: mpsc::Receiver<Reply>,
     handoff_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
+    // The desktop opener could not show a release page.
+    page_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
+    updates: update::Updater,
     watch: Option<Watch>,
     preview_key: Option<sessions::Key>,
     navigation: dashboard::Navigation,
@@ -325,8 +335,61 @@ impl App {
         let mut app = Self::empty(prefs, connect::aliases(), text);
         app.launch_terminal = config.terminal;
         app.startup(config.hosts);
+        app.prepare_updates();
         app.bridge = Some(desktop::Bridge::new(&app.runtime, cc.egui_ctx.clone()));
         app
+    }
+
+    // `main` keeps the other end, and launches what an update leaves there.
+    fn share_reopen(&mut self, reopen: &update::Reopen) {
+        self.updates.reopen = reopen.clone();
+    }
+
+    // Without a home or a data directory there is no copy an update may replace.
+    fn prepare_updates(&mut self) {
+        // Made absolute now, before anything can change the directory. Should the
+        // current directory be unknown, the arguments are kept as they are.
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let args = std::env::args_os().skip(1);
+        self.updates.args = update::install::absolute_args(args, &cwd);
+        let absolute = |name| {
+            std::env::var_os(name)
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let (Some(home), Some(data), Ok(exe)) = (
+            absolute("HOME"),
+            eframe::storage_dir(APP_NAME),
+            std::env::current_exe(),
+        ) else {
+            return;
+        };
+        let share = absolute("XDG_DATA_HOME");
+        let places = update::install::Places { home, share, data };
+        self.updates.find_installed(&exe, places);
+    }
+
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        self.updates.receive();
+        // The restart question is asked in Settings. Left unanswered off screen,
+        // it would hold back the automatic checks.
+        if self.updates.phase == update::Phase::Confirm && !self.settings_shown() {
+            self.updates.phase = update::Phase::Idle;
+        }
+        // A normal close saves preferences and stops the desktop bridge.
+        if self.updates.schedule_restart() {
+            ctx.send_viewport_cmd(Win::Close);
+        }
+        let (enabled, since_start) = (self.prefs.check_updates, self.updates.started.elapsed());
+        let now = SystemTime::now();
+        if self.updates.due(enabled, since_start, now) {
+            self.updates.check(&self.runtime, ctx);
+        }
+        // An idle app must wake to check. The repaint clock can stop during
+        // sleep, so a long wait is taken an hour at a time.
+        if let Some(wait) = self.updates.wait(enabled, since_start, now) {
+            ctx.request_repaint_after(wait.min(Duration::from_secs(60 * 60)));
+        }
     }
 
     fn empty(prefs: Preferences, aliases: Vec<String>, text: String) -> Self {
@@ -344,6 +407,8 @@ impl App {
             tx,
             rx,
             handoff_errors: mpsc::channel(),
+            page_errors: mpsc::channel(),
+            updates: Default::default(),
             watch: None,
             preview_key: None,
             navigation: Default::default(),
@@ -903,6 +968,9 @@ impl App {
         if self.notice.is_empty() && self.handoff_errors.1.try_recv().is_ok() {
             self.notice.error(terminal::HANDOFF_ERROR);
         }
+        if self.notice.is_empty() && self.page_errors.1.try_recv().is_ok() {
+            self.notice.error("Could not open the release page");
+        }
         while let Ok(r) = self.rx.try_recv() {
             let s = &mut self.servers[r.id];
             if r.generation != s.generation {
@@ -1144,6 +1212,8 @@ impl eframe::App for App {
         // Frame timing is absent until then, even on additional layout passes.
         self.restore_after_paint(ctx, frame.info().cpu_usage.is_some());
         self.sync(ctx);
+        // Not from render, so that view tests never reach the network.
+        self.update_tick(ctx);
         self.retry_focus(ctx);
         self.desktop_update(ctx);
         self.render(ctx);
@@ -1203,10 +1273,13 @@ impl App {
 }
 
 fn main() -> eframe::Result<()> {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--desktop-bridge")
-    {
+    let first = std::env::args_os().nth(1);
+    // Answers without a display, so scripts can identify an installed binary.
+    if first.as_ref().is_some_and(|arg| arg == "--version") {
+        println!("muxroost {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if first.is_some_and(|arg| arg == "--desktop-bridge") {
         desktop::run_bridge();
         return Ok(());
     }
@@ -1220,8 +1293,10 @@ fn main() -> eframe::Result<()> {
     }
     let pending = std::rc::Rc::new(std::cell::Cell::new(None));
     let window_geometry = pending.clone();
-    eframe::run_native(
-        "MuxRoost",
+    let reopen = update::Reopen::default();
+    let app_reopen = reopen.clone();
+    let result = eframe::run_native(
+        APP_NAME,
         eframe::NativeOptions {
             window_builder: cfg!(target_os = "linux").then(|| {
                 Box::new(move |viewport| startup_viewport(viewport, &window_geometry))
@@ -1249,11 +1324,41 @@ fn main() -> eframe::Result<()> {
             theme::install(&cc.egui_ctx);
             fonts::install(&cc.egui_ctx);
             let mut app = App::new(cc);
+            app.share_reopen(&app_reopen);
             // Closing in Mini preserves the previous dashboard geometry separately.
             app.prefs.expanded_on_launch = app.prefs.expanded_on_launch.or(pending.take());
             Ok(Box::new(app))
         }),
-    )
+    );
+    // eframe drops the app before returning, so nothing of this version is left running.
+    match after_window(result, &reopen, update::install::launch) {
+        Ok(result) => result,
+        Err(why) => {
+            eprintln!("The update is installed, but MuxRoost could not reopen: {why}");
+            // It answers the user's own click, so quiet mode does not apply.
+            let notification = alerts::reopen_notification(cfg!(target_os = "macos"));
+            update::install::succeeds_within(notification, NOTIFY_LIMIT);
+            std::process::exit(1);
+        }
+    }
+}
+
+// Launches the new version if an update left one to launch. `Ok` is how `main` ends,
+// and `Err` is why the new version did not start.
+fn after_window(
+    result: eframe::Result<()>,
+    reopen: &update::Reopen,
+    launch: impl FnOnce(std::process::Command) -> std::io::Result<()>,
+) -> std::io::Result<eframe::Result<()>> {
+    let Some(command) = reopen.take() else {
+        return Ok(result);
+    };
+    // The update is installed, so it starts even after an error. That is said first,
+    // because on Linux a successful start never comes back.
+    if let Err(why) = result {
+        eprintln!("MuxRoost closed with an error: {why}");
+    }
+    launch(command).map(Ok)
 }
 
 #[cfg(test)]
@@ -1294,6 +1399,23 @@ mod tests {
             port: None,
             tmux_path: None,
         })
+    }
+
+    #[test]
+    fn an_idle_app_checks_for_updates_when_due() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        // Nothing here may reach the network.
+        app.updates.source.curl = "/missing/curl".into();
+        let ctx = egui::Context::default();
+        app.update_tick(&ctx);
+        assert_eq!(app.updates.phase, update::Phase::Idle);
+        app.updates.started -= Duration::from_secs(10);
+        app.prefs.check_updates = false;
+        app.update_tick(&ctx);
+        assert_eq!(app.updates.phase, update::Phase::Idle);
+        app.prefs.check_updates = true;
+        app.update_tick(&ctx);
+        assert_eq!(app.updates.phase, update::Phase::Checking);
     }
 
     #[test]

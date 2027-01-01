@@ -21,6 +21,38 @@ On macOS 11 or later, one universal archive supports Apple silicon and Intel Mac
 
 **macOS Gatekeeper warning** — Both preview and stable builds use ad hoc signing. They lack a Developer ID signature and Apple notarization. Gatekeeper may block the downloaded app or report an unidentified developer. Keep your security settings enabled. You can also build locally from reviewed source.
 
+If macOS blocks MuxRoost and you trust the copy you downloaded, allow that one app:
+
+1. Check the download against its `.sha256` file as shown above.
+2. Try to open MuxRoost once, then close the warning.
+3. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+4. Click **Open Anyway** next to the message about MuxRoost. The button stays for about an hour after you try to open the app.
+5. Confirm with your login password.
+
+macOS remembers the choice for that copy. See [Apple's instructions](https://support.apple.com/guide/mac-help/open-an-app-by-overriding-security-settings-mh40617/mac). Menu names differ on macOS 12 and earlier.
+
+### Update MuxRoost
+
+Releases after 0.5.1 can update themselves. MuxRoost 0.5.1 and earlier have no updater, so install the next release by hand once, using the steps above.
+
+When **Settings** shows that a newer version is available, choose **Update and restart**, then **Restart and update**. A dot on the **Settings** button marks a waiting update. Open terminals detach and their tmux sessions keep running. With **Restore open tabs on startup** on, tabs for saved hosts and the default local host return as placeholders. Tabs for other hosts are not saved. Updating needs `curl`. The update button appears only in a copy that `install.sh` placed at `~/.local/bin/muxroost` or `~/Applications/MuxRoost.app`. Other copies show the notice and **What's new**.
+
+The checksum detects a damaged download. It does not protect against a compromised GitHub account, because the archive and checksum come from the same release.
+
+An update keeps one backup of the version it replaced, in `previous` inside the data directory. To go back, quit MuxRoost and copy the backup over the installed copy. On Linux the data directory is `~/.local/share/muxroost`, or `muxroost` under `XDG_DATA_HOME` if you set it.
+
+```sh
+cp ~/.local/share/muxroost/previous/muxroost ~/.local/bin/muxroost
+```
+
+On macOS remove the installed app first so that no newer files stay behind. This command does nothing if there is no backup.
+
+```sh
+test -d ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.backup &&
+  rm -rf ~/Applications/MuxRoost.app &&
+  ditto ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.backup ~/Applications/MuxRoost.app
+```
+
 ## Daily use
 
 These instructions cover version 0.5.1. See the [release checks](MASTER_PLAN.md) for platform coverage and limitations.
@@ -156,6 +188,8 @@ If the window disappears after disconnecting a display, choose **Recover window*
 
 Keep local app storage private. It can contain preferences, explicitly saved profiles, connection details and server and session identifiers. Only saved profiles and the default local host retain tab references, protection, stars and mutes across launches. Locks can persist with tab restoration disabled. MuxRoost does not save terminal contents, typed input or credentials in these records. Avoid sharing private names, configuration and previews.
 
+MuxRoost asks GitHub for the newest release shortly after startup and then daily, and retries a failed check after an hour. GitHub sees your IP address, as with any web request. Turn off **Settings → Check for updates automatically** to stop these requests. **Check now** still asks when you click it.
+
 No cloud account or auto-installed hook is required. [Optional agent adapters](integrations/README.md) report pane status. **Quiet mode** starts enabled and suppresses desktop notifications while preserving visible attention badges. Desktop alerts show the recognized agent, tmux session and host display name, for example **Codex turn ended · mm · Mac Mini**. Without a saved display name, alerts use **This computer** or a numbered label such as **Host 2**. These names may appear on your lock screen. Terminal contents and SSH connection details are excluded. Alerts use a per-host cooldown.
 
 ## Build and remove
@@ -176,4 +210,4 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 sh scripts/build-universal.sh
 ```
 
-To uninstall, remove only the installed MuxRoost files. Linux paths are `~/.local/bin/muxroost`, `applications/muxroost.desktop` and the icons `muxroost.svg`, `muxroost-busy.svg`, `muxroost-attention.svg` and `muxroost-agent-*.svg` in `icons/hicolor/scalable/apps/`. The launcher and icons are under your data directory (default `~/.local/share`). On macOS remove `~/Applications/MuxRoost.app`. Follow the integration guide to remove any hooks you added.
+To uninstall, remove only the installed MuxRoost files. Linux paths are `~/.local/bin/muxroost`, `applications/muxroost.desktop` and the icons `muxroost.svg`, `muxroost-busy.svg`, `muxroost-attention.svg` and `muxroost-agent-*.svg` in `icons/hicolor/scalable/apps/`. The launcher and icons are under your data directory (default `~/.local/share`). On macOS remove `~/Applications/MuxRoost.app`. Updates leave a backup of the replaced version in the `previous` directory inside the [data directory](#update-muxroost), so remove that too. Follow the integration guide to remove any hooks you added.

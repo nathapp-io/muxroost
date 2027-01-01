@@ -1,0 +1,51 @@
+#!/bin/sh
+# Stands in for curl in update tests. The releases address is
+# https://fixture.invalid followed by the directory that holds the answers.
+[ "$1" = "-q" ] || exit 90
+case " $* " in
+*" --proto =https "*) ;;
+*) exit 90 ;;
+esac
+
+all=$*
+out=
+while [ "$#" -gt 1 ]; do
+    [ "$1" = "--output" ] && out=$2
+    shift
+done
+url=${1#https://fixture.invalid}
+
+case $url in
+*/latest)
+    # Without --fail an HTTP error would pass for an answer.
+    case " $all " in *" --fail "*) ;; *) exit 90 ;; esac
+    cat "${url%/latest}/redirect" 2>/dev/null || exit 22
+    ;;
+*)
+    # Release files must come through the protected download arguments.
+    for need in " --fail " " --location " " --max-filesize 104857600 "; do
+        case " $all " in *"$need"*) ;; *) exit 90 ;; esac
+    done
+    # <releases>/download/<tag>/<asset> is answered by <dir>/<tag>/<asset>.
+    asset=${url##*/}
+    rest=${url%/*}
+    tag=${rest##*/}
+    dir=${rest%/download/*}
+    # A test can hold a download open, to quit while it runs. exec, so that
+    # killing curl leaves nothing behind.
+    # Or hold it until the test removes the file, to change things meanwhile.
+    # Bounded, so that a failing test leaves nothing running.
+    waited=0
+    while [ -f "$dir/hold" ] && [ "$waited" -lt 400 ]; do
+        : > "$dir/stalled"
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    if [ -f "$dir/stall" ]; then
+        : > "$dir/stalled"
+        exec sleep 30
+    fi
+    [ -f "$dir/$tag/$asset" ] || exit 22
+    cp "$dir/$tag/$asset" "$out"
+    ;;
+esac

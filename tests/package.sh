@@ -9,6 +9,7 @@ trap 'exit 1' HUP INT TERM
 tar -xzf "dist/$name.tar.gz" -C "$work"
 pkg="$work/$name"
 cmp "${CARGO_TARGET_DIR:-target}/release/muxroost" "$pkg/muxroost"
+test "$("$pkg/muxroost" --version)" = "muxroost $(sh scripts/version.sh)"
 test -x "$pkg/install.sh"
 cmp example.toml "$pkg/example.toml"
 test ! -e "$pkg/muxroost.toml"
@@ -33,6 +34,10 @@ export HOME="$work/test home" XDG_DATA_HOME="$work/test data"
 mkdir -p "$HOME"
 for pass in clean reinstall; do
     echo "Testing $pass"
+    # A reinstall must replace the app, not merge into it.
+    if [ "$pass" = reinstall ] && [ "$(uname -s)" = Darwin ]; then
+        touch "$HOME/Applications/MuxRoost.app/Contents/Resources/stale"
+    fi
     "$pkg/install.sh"
     case "$(uname -s)" in
         Linux)
@@ -52,6 +57,9 @@ for pass in clean reinstall; do
         Darwin)
             app="$HOME/Applications/MuxRoost.app"
             binary="$app/Contents/MacOS/muxroost"
+            test ! -e "$app/Contents/Resources/stale"
+            test ! -e "$HOME/Applications/.MuxRoost.app.new"
+            test ! -e "$HOME/Applications/.MuxRoost.app.old"
             codesign --verify --strict "$app"
             codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
             plutil -lint "$app/Contents/Info.plist"
@@ -61,8 +69,9 @@ for pass in clean reinstall; do
             cmp "$pkg/MuxRoost.app/Contents/MacOS/muxroost" "$binary"
             test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 11.0
             if test "${1:-}" = --universal; then
-                lipo "$binary" -verify_arch arm64 x86_64
+                archs=$(lipo -archs "$binary")
                 for arch in arm64 x86_64; do
+                    case " $archs " in *" $arch "*) ;; *) exit 1 ;; esac
                     codesign --verify --strict --architecture "$arch" "$app"
                     test "$(otool -arch "$arch" -l "$binary" | awk '/minos|^ *version [0-9]/ {print $2; exit}')" = 11.0
                 done
@@ -73,6 +82,34 @@ for pass in clean reinstall; do
     test -x "$binary"
     if [ "$(uname -s)" = Linux ]; then cmp "$pkg/muxroost" "$binary"; fi
 done
+# A write that stops part way, as on a full disk, must leave the old file whole.
+if [ "$(uname -s)" = Linux ]; then
+    REAL_INSTALL=$(command -v install)
+    export REAL_INSTALL
+    mkdir "$work/stubs-launcher" "$work/stubs-icon"
+    printf '#!/bin/sh\necho partial\nexit 1\n' > "$work/stubs-launcher/cat"
+    cat > "$work/stubs-icon/install" <<'EOF'
+#!/bin/sh
+for target; do :; done
+case $target in
+    *.svg*)
+        echo partial > "$target"
+        exit 1
+        ;;
+esac
+exec "$REAL_INSTALL" "$@"
+EOF
+    chmod +x "$work/stubs-launcher/cat" "$work/stubs-icon/install"
+    icon="$XDG_DATA_HOME/icons/hicolor/scalable/apps/muxroost.svg"
+    cp "$launcher" "$work/launcher.before"
+    for stubs in stubs-launcher stubs-icon; do
+        echo "Testing a failed write: $stubs"
+        if PATH="$work/$stubs:$PATH" "$pkg/install.sh"; then exit 1; fi
+        cmp "$work/launcher.before" "$launcher"
+        cmp assets/muxroost.svg "$icon"
+        test -z "$(find "$HOME" "$XDG_DATA_HOME" -name '*.new')"
+    done
+fi
 if [ "${1:-}" = --desktop ]; then
     # Use the same managed X11 desktop as the focus tests.
     openbox --sm-disable &

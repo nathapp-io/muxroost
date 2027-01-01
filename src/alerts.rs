@@ -44,14 +44,18 @@ pub struct Alert {
 fn notification_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
-        .map(|c| match c {
-            '<' => '‹',
-            '>' => '›',
-            '&' => '＆',
-            _ => c,
-        })
+        .map(without_markup)
         .take(64)
         .collect()
+}
+
+fn without_markup(c: char) -> char {
+    match c {
+        '<' => '‹',
+        '>' => '›',
+        '&' => '＆',
+        _ => c,
+    }
 }
 
 impl Alert {
@@ -249,7 +253,31 @@ impl Alerts {
     }
 }
 
-#[cfg(target_os = "linux")]
+// Said when the installed update does not reopen.
+pub(crate) fn reopen_notification(macos: bool) -> std::process::Command {
+    update_notification(macos, "The update is installed. Open MuxRoost again.")
+}
+
+// For news about an update that must arrive without a window: one may be gone by
+// then, and from a launcher nobody sees stderr.
+pub(crate) fn update_notification(macos: bool, message: &str) -> std::process::Command {
+    if !macos {
+        let message: String = message.chars().map(without_markup).collect();
+        return notification_command("muxroost", &message, false).into_std();
+    }
+    let mut command = std::process::Command::new("osascript");
+    command.args([
+        "-e",
+        "on run argv",
+        "-e",
+        r#"display notification (item 1 of argv) with title "MuxRoost""#,
+        "-e",
+        "end run",
+        message,
+    ]);
+    command
+}
+
 fn notification_command(icon: &str, message: &str, actions: bool) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("notify-send");
     cmd.kill_on_drop(true).args([
@@ -428,6 +456,64 @@ mod tests {
             target: (9, 1, 1),
             session: "test".into(),
         })
+    }
+
+    #[test]
+    fn update_text_is_one_whole_argument_on_each_system() {
+        // Longer than an alert may be: the end of a path matters.
+        let text = format!(
+            "Its backup is at /a <b> & $(c) \"d\"{}/muxroost",
+            "/e".repeat(60)
+        );
+        let last = |macos| {
+            let command = update_notification(macos, &text);
+            command
+                .get_args()
+                .last()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(last(true), text);
+        // Some Linux desktops read markup in the body.
+        let plain = text.replace('<', "‹").replace('>', "›").replace('&', "＆");
+        assert_eq!(last(false), plain);
+    }
+
+    #[test]
+    fn a_failed_reopen_is_announced_on_each_system() {
+        let built = |macos| {
+            let command = reopen_notification(macos);
+            let mut words = vec![command.get_program().to_owned()];
+            words.extend(command.get_args().map(std::ffi::OsStr::to_owned));
+            words
+        };
+        assert_eq!(
+            built(false),
+            [
+                "notify-send",
+                "--app-name=MuxRoost",
+                "--hint=string:desktop-entry:muxroost",
+                "--icon",
+                "muxroost",
+                "MuxRoost",
+                "The update is installed. Open MuxRoost again.",
+            ]
+        );
+        assert_eq!(
+            built(true),
+            [
+                "osascript",
+                "-e",
+                "on run argv",
+                "-e",
+                r#"display notification (item 1 of argv) with title "MuxRoost""#,
+                "-e",
+                "end run",
+                "The update is installed. Open MuxRoost again.",
+            ]
+        );
     }
 
     #[test]
