@@ -1,8 +1,9 @@
 // Which copy may update itself, and fetching a release that is safe to install.
 
-use super::{Source, Version};
+use super::{Source, Version, MAX_DOWNLOAD};
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -18,15 +19,29 @@ pub(crate) struct Installed {
     // The executable on Linux, the .app directory on macOS.
     pub path: PathBuf,
     pub app: bool,
+    // The executable as it was when this copy started.
+    identity: Identity,
+}
+
+// Device, inode and modification time. The time catches a file rewritten in place.
+type Identity = (u64, u64, i64, i64);
+
+fn identity(path: &Path) -> Option<Identity> {
+    let file = fs::metadata(path).ok()?;
+    Some((file.dev(), file.ino(), file.mtime(), file.mtime_nsec()))
+}
+
+fn executable_in(path: &Path, app: bool) -> PathBuf {
+    if app {
+        path.join(APP_EXECUTABLE)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 impl Installed {
     pub(crate) fn executable(&self) -> PathBuf {
-        if self.app {
-            self.path.join(APP_EXECUTABLE)
-        } else {
-            self.path.clone()
-        }
+        executable_in(&self.path, self.app)
     }
 }
 
@@ -39,6 +54,7 @@ pub(crate) fn asset(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
+// Call once, at startup: the file found then is what later checks compare against.
 pub(crate) fn installed(exe: &Path, home: &Path, os: &str, arch: &str) -> Option<Installed> {
     asset(os, arch)?;
     let app = os == "macos";
@@ -47,26 +63,31 @@ pub(crate) fn installed(exe: &Path, home: &Path, os: &str, arch: &str) -> Option
     } else {
         ".local/bin/muxroost"
     });
-    let ours = Installed {
-        path: location,
-        app,
-    };
-    let executable = ours.executable();
+    let executable = executable_in(&location, app);
     // A link there belongs to someone's own setup, such as a development build.
     let real = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| !m.is_symlink());
-    if !real(&ours.path)
+    if !real(&location)
         || !real(&executable)
-        || fs::canonicalize(exe).ok()? != fs::canonicalize(executable).ok()?
+        || fs::canonicalize(exe).ok()? != fs::canonicalize(&executable).ok()?
     {
         return None;
     }
-    let path = fs::canonicalize(ours.path).ok()?;
-    Some(Installed { path, app })
+    let identity = identity(&executable)?;
+    let path = fs::canonicalize(location).ok()?;
+    Some(Installed {
+        path,
+        app,
+        identity,
+    })
 }
 
-// Linux marks a replaced executable "(deleted)", so it no longer resolves.
+// Linux marks a replaced executable "(deleted)", so it no longer resolves. macOS
+// keeps reporting the launch path, so the file found there must also be unchanged.
 pub(crate) fn still_running_from(installed: &Installed, exe: &Path) -> Result<(), String> {
-    if fs::canonicalize(exe).is_ok_and(|exe| exe == installed.executable()) {
+    let executable = installed.executable();
+    if fs::canonicalize(exe).is_ok_and(|exe| exe == executable)
+        && identity(&executable) == Some(installed.identity)
+    {
         Ok(())
     } else {
         Err("MuxRoost was replaced while running. Quit and reopen it.".into())
@@ -96,6 +117,8 @@ pub(crate) async fn fetch(
         curl.arg("--output").arg(file).arg(url);
         run(curl, 600)
             .await
+            // Older curl only enforces its own limit when the server states the size.
+            .filter(|_| fs::metadata(file).is_ok_and(|m| m.len() <= MAX_DOWNLOAD))
             .ok_or("Could not download the update")?;
     }
     verify_checksum(&checksum, &archive, &name)
@@ -197,7 +220,7 @@ async fn try_run(dir: &Path, version: Version) -> Option<()> {
 mod tests {
     use super::*;
     use crate::update::tests::Fixture;
-    use std::{fs, os::unix::fs::symlink};
+    use std::{fs, os::unix::fs::symlink, time::SystemTime};
 
     const ASSET: &str = "muxroost-Linux-x86_64";
     const VERSION: Version = Version(9, 0, 0);
@@ -285,18 +308,106 @@ mod tests {
         let copy = Installed {
             path: "/home/u/.local/bin/muxroost".into(),
             app: false,
+            identity: (0, 0, 0, 0),
         };
         let deleted = Path::new("/home/u/.local/bin/muxroost (deleted)");
         assert_eq!(still_running_from(&copy, deleted), replaced);
 
-        let fixture = Fixture::new("running");
-        let path = fs::canonicalize(&fixture.dir).unwrap().join("muxroost");
+        // An unchanged copy passes.
+        running_copy(&Fixture::new("running"));
+    }
+
+    // An installed copy in a temporary home, as startup would record it.
+    fn running_copy(fixture: &Fixture) -> (Installed, PathBuf) {
+        let home = fs::canonicalize(&fixture.dir).unwrap();
+        let path = home.join(".local/bin/muxroost");
         write(&path);
-        let copy = Installed {
-            path: path.clone(),
-            app: false,
-        };
+        let copy = installed(&path, &home, "linux", "x86_64").unwrap();
         assert_eq!(still_running_from(&copy, &path), Ok(()));
+        (copy, path)
+    }
+
+    fn set_modified(path: &Path, time: SystemTime) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn a_file_renamed_over_the_copy_is_refused() {
+        let fixture = Fixture::new("renamed");
+        let (copy, path) = running_copy(&fixture);
+        let next = path.with_extension("new");
+        write(&next);
+        // Same contents and time, so only the file itself differs.
+        set_modified(&next, fs::metadata(&path).unwrap().modified().unwrap());
+        fs::rename(&next, &path).unwrap();
+        assert!(still_running_from(&copy, &path).is_err());
+    }
+
+    #[test]
+    fn a_copy_overwritten_in_place_is_refused() {
+        let fixture = Fixture::new("overwritten");
+        let (copy, path) = running_copy(&fixture);
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, "another").unwrap();
+        // A nanosecond is the smallest change an installer could leave.
+        set_modified(&path, before + Duration::from_nanos(1));
+        assert!(still_running_from(&copy, &path).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_exact_checksum_line_is_accepted() {
+        const DIGEST: &str = "1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8";
+        let fixture = Fixture::new("lines");
+        let archive = fixture.dir.join("pkg.tar.gz");
+        let checksum = fixture.dir.join("pkg.tar.gz.sha256");
+        write(&archive);
+        let verify = |text: String| {
+            fs::write(&checksum, text).unwrap();
+            verify_checksum(&checksum, &archive, "pkg.tar.gz")
+        };
+        let good = format!("{DIGEST}  pkg.tar.gz\n");
+        assert_eq!(verify(good.clone()).await, Some(()));
+        for bad in [
+            format!("{}  pkg.tar.gz\n", DIGEST.to_uppercase()),
+            format!("{DIGEST}  other.tar.gz\n"),
+            format!("{DIGEST} pkg.tar.gz\n"),
+            format!("{good}{good}"),
+            format!("{good}\n"),
+        ] {
+            assert_eq!(verify(bad.clone()).await, None, "{bad:?}");
+        }
+    }
+
+    // Sparse files stand in for the payloads, so nothing this large is written.
+    #[tokio::test]
+    async fn oversized_downloads_are_rejected() {
+        const LIMIT: u64 = 104_857_600;
+        const FAILED: &str = "Could not download the update";
+        let name = format!("{ASSET}.tar.gz");
+        let line = format!("{:064}  {name}\n", 0);
+        for (case, checksum_size, archive_size, error) in [
+            ("big-checksum", Some(LIMIT + 1), 1, FAILED),
+            ("big-archive", None, LIMIT + 1, FAILED),
+            // Exactly the limit is allowed through to the checksum.
+            ("full-archive", None, LIMIT, MISMATCH),
+        ] {
+            let fixture = Fixture::new(case);
+            let release = fixture.dir.join(format!("v{VERSION}"));
+            fs::create_dir(&release).unwrap();
+            let checksum = release.join(format!("{name}.sha256"));
+            fs::write(&checksum, &line).unwrap();
+            if let Some(size) = checksum_size {
+                let file = fs::File::options().write(true).open(&checksum).unwrap();
+                file.set_len(size).unwrap();
+            }
+            let archive = fs::File::create(release.join(&name)).unwrap();
+            archive.set_len(archive_size).unwrap();
+            let work = fixture.dir.join("work");
+            fs::create_dir(&work).unwrap();
+            let result = fetch(&fixture.source, VERSION, ASSET, &work).await;
+            assert_eq!(result.err().as_deref(), Some(error), "{case}");
+        }
     }
 
     // Lines as GNU tar and macOS bsdtar print them.

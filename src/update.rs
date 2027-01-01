@@ -8,6 +8,9 @@ use tokio::process::Command;
 // Deliberately not configurable: whoever picks this address picks what we install.
 const RELEASES: &str = "https://github.com/nathapp-io/muxroost/releases";
 
+// The largest release file we accept: 100 MiB.
+const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
+
 // Field order makes the derived ordering compare major, minor, then patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Version(pub u64, pub u64, pub u64);
@@ -106,7 +109,8 @@ impl Source {
     // For release files: follows GitHub to its file host, within 100 MiB.
     fn download(&self) -> Command {
         let mut command = self.curl(600);
-        command.args(["--fail", "--location", "--max-filesize", "104857600"]);
+        command.args(["--fail", "--location", "--max-filesize"]);
+        command.arg(MAX_DOWNLOAD.to_string());
         command
     }
 }
@@ -229,7 +233,7 @@ mod tests {
         fs::write(fixture.dir.join("v0.6.0/asset"), "package").unwrap();
         let out = fixture.dir.join("out");
         let download = |name: &str| {
-            let mut command = fixture.source.curl(20);
+            let mut command = fixture.source.download();
             command.arg("--output").arg(&out).arg(format!(
                 "{}/download/v0.6.0/{name}",
                 fixture.source.releases

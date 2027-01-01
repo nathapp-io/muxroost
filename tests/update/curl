@@ -22,6 +22,10 @@ case $url in
     cat "${url%/latest}/redirect" 2>/dev/null || exit 22
     ;;
 *)
+    # Release files must come through the protected download arguments.
+    for need in " --fail " " --location " " --max-filesize 104857600 "; do
+        case " $all " in *"$need"*) ;; *) exit 90 ;; esac
+    done
     # <releases>/download/<tag>/<asset> is answered by <dir>/<tag>/<asset>.
     asset=${url##*/}
     rest=${url%/*}
