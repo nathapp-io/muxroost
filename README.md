@@ -21,6 +21,16 @@ On macOS 11 or later, one universal archive supports Apple silicon and Intel Mac
 
 **macOS Gatekeeper warning** — Both preview and stable builds use ad hoc signing. They lack a Developer ID signature and Apple notarization. Gatekeeper may block the downloaded app or report an unidentified developer. Keep your security settings enabled. You can also build locally from reviewed source.
 
+If macOS blocks MuxRoost and you trust the copy you downloaded, allow that one app:
+
+1. Check the download against its `.sha256` file as shown above.
+2. Try to open MuxRoost once, then close the warning.
+3. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+4. Click **Open Anyway** next to the message about MuxRoost. The button stays for about an hour after you try to open the app.
+5. Confirm with your login password.
+
+macOS remembers the choice for that copy. See [Apple's instructions](https://support.apple.com/guide/mac-help/open-an-app-by-overriding-security-settings-mh40617/mac). Menu names differ on macOS 12 and earlier.
+
 ### Update MuxRoost
 
 Releases after 0.5.1 can update themselves. MuxRoost 0.5.1 and earlier have no updater, so install the next release by hand once, using the steps above.
