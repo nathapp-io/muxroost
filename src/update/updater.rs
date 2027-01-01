@@ -1,20 +1,22 @@
 // The state of a check or an install, and the schedule of automatic checks.
 
 use super::{
-    install::{self, Places},
+    install::{self, Error, Places},
     lock, newer,
     package::{self, Installed, Package},
     Reopen, Source, Version,
 };
+use crate::alerts;
 use eframe::egui;
 use std::{
     ffi::OsString,
     fs,
     future::Future,
-    io,
+    io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::mpsc,
+    process::Command,
+    sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime},
 };
 use tokio::runtime::Runtime;
@@ -39,14 +41,19 @@ pub(crate) enum Phase {
     Installing,
     Done,
     Failed(String),
+    // Failed with no way to retry. Stays for the rest of the session.
+    Stuck(String),
 }
 
 // What background work reports to the UI thread.
 enum Message {
     Checked(Result<Version, String>),
     Installing,
-    Finished(Result<(), String>),
+    Finished(Result<(), Error>),
 }
+
+// Sends a desktop notification.
+type Announce = Arc<dyn Fn(Command) + Send + Sync>;
 
 // The update state shown by the app. Nothing here waits: work runs on the
 // runtime and reports back through a channel.
@@ -55,6 +62,8 @@ pub(crate) struct Updater {
     // Only ever a release newer than this build.
     pub latest: Option<Version>,
     pub installed: Option<Installed>,
+    // Tests replace it. Under test the default sends nothing.
+    pub announce: Announce,
     // Whether releases include a package for this system.
     pub published: bool,
     // Known whenever `installed` is.
@@ -86,6 +95,11 @@ impl Default for Updater {
             installed: None,
             published: package::asset(std::env::consts::OS, std::env::consts::ARCH).is_some(),
             places: None,
+            announce: Arc::new(|notification| {
+                if !cfg!(test) {
+                    install::succeeds_within(notification, crate::NOTIFY_LIMIT);
+                }
+            }),
             source: Source::default(),
             args: vec![],
             reopen: Default::default(),
@@ -114,10 +128,15 @@ impl Updater {
     }
 
     // Done counts too: the new version is installed and waits for a restart.
+    // So does Stuck: nothing may follow it.
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Checking | Phase::Downloading | Phase::Installing | Phase::Done
+            Phase::Checking
+                | Phase::Downloading
+                | Phase::Installing
+                | Phase::Done
+                | Phase::Stuck(_)
         )
     }
 
@@ -179,7 +198,10 @@ impl Updater {
             repaint.request_repaint();
         };
         let (source, exe) = (self.source.clone(), self.exe.clone());
-        let install = update(source, version, installed, places, exe, installing);
+        let announce = self.announce.clone();
+        let install = update(
+            source, version, installed, places, exe, announce, installing,
+        );
         self.run_install(rt, ctx, install);
     }
 
@@ -189,7 +211,7 @@ impl Updater {
         &mut self,
         rt: &Runtime,
         ctx: &egui::Context,
-        install: impl Future<Output = Result<(), String>> + Send + 'static,
+        install: impl Future<Output = Result<(), Error>> + Send + 'static,
     ) {
         self.install_failed = false;
         self.phase = Phase::Downloading;
@@ -254,7 +276,10 @@ impl Updater {
                 }
                 Message::Installing => Phase::Installing,
                 Message::Finished(Ok(())) => Phase::Done,
-                Message::Finished(Err(why)) => {
+                Message::Finished(Err(error @ Error::NotRestored(_))) => {
+                    Phase::Stuck(error.to_string())
+                }
+                Message::Finished(Err(Error::Failed(why))) => {
                     self.install_failed = true;
                     Phase::Failed(why)
                 }
@@ -278,13 +303,23 @@ fn install_alone(
     installed: &Installed,
     places: &Places,
     exe: Option<PathBuf>,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     // Held until the install, and any restore, is over.
     let _lock = lock::acquire(&places.data)
         .map_err(|_| "Could not lock the update folder")?
         .ok_or("Another copy of MuxRoost is installing an update.")?;
     running(installed, exe)?;
     install::install(package, installed, places)
+}
+
+// Said from the install's own thread, which outlives the window.
+fn warn(announce: &Announce, message: &str) {
+    // Not eprintln!, which panics if nothing is reading.
+    let _ = writeln!(io::stderr(), "MuxRoost: {message}");
+    announce(alerts::update_notification(
+        cfg!(target_os = "macos"),
+        message,
+    ));
 }
 
 // The directory an update is downloaded and unpacked into, removed when dropped.
@@ -313,8 +348,9 @@ async fn update(
     installed: Installed,
     places: Places,
     exe: Option<PathBuf>,
+    announce: Announce,
     installing: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let asset = package::asset(std::env::consts::OS, std::env::consts::ARCH)
         .ok_or("No update is published for this system")?;
     let work =
@@ -326,6 +362,9 @@ async fn update(
     tokio::task::spawn_blocking(move || {
         let result = install_alone(&package, &installed, &places, exe);
         drop(work);
+        if let Err(error @ Error::NotRestored(_)) = &result {
+            warn(&announce, &error.to_string());
+        }
         result
     })
     .await

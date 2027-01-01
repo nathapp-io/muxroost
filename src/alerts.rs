@@ -44,14 +44,18 @@ pub struct Alert {
 fn notification_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
-        .map(|c| match c {
-            '<' => '‹',
-            '>' => '›',
-            '&' => '＆',
-            _ => c,
-        })
+        .map(without_markup)
         .take(64)
         .collect()
+}
+
+fn without_markup(c: char) -> char {
+    match c {
+        '<' => '‹',
+        '>' => '›',
+        '&' => '＆',
+        _ => c,
+    }
 }
 
 impl Alert {
@@ -249,12 +253,17 @@ impl Alerts {
     }
 }
 
-// Said when the installed update does not reopen. The window is gone by then, and
-// from a launcher nobody sees stderr.
+// Said when the installed update does not reopen.
 pub(crate) fn reopen_notification(macos: bool) -> std::process::Command {
-    const MESSAGE: &str = "The update is installed. Open MuxRoost again.";
+    update_notification(macos, "The update is installed. Open MuxRoost again.")
+}
+
+// For news about an update that must arrive without a window: one may be gone by
+// then, and from a launcher nobody sees stderr.
+pub(crate) fn update_notification(macos: bool, message: &str) -> std::process::Command {
     if !macos {
-        return notification_command("muxroost", MESSAGE, false).into_std();
+        let message: String = message.chars().map(without_markup).collect();
+        return notification_command("muxroost", &message, false).into_std();
     }
     let mut command = std::process::Command::new("osascript");
     command.args([
@@ -264,7 +273,7 @@ pub(crate) fn reopen_notification(macos: bool) -> std::process::Command {
         r#"display notification (item 1 of argv) with title "MuxRoost""#,
         "-e",
         "end run",
-        MESSAGE,
+        message,
     ]);
     command
 }
@@ -447,6 +456,29 @@ mod tests {
             target: (9, 1, 1),
             session: "test".into(),
         })
+    }
+
+    #[test]
+    fn update_text_is_one_whole_argument_on_each_system() {
+        // Longer than an alert may be: the end of a path matters.
+        let text = format!(
+            "Its backup is at /a <b> & $(c) \"d\"{}/muxroost",
+            "/e".repeat(60)
+        );
+        let last = |macos| {
+            let command = update_notification(macos, &text);
+            command
+                .get_args()
+                .last()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(last(true), text);
+        // Some Linux desktops read markup in the body.
+        let plain = text.replace('<', "‹").replace('>', "›").replace('&', "＆");
+        assert_eq!(last(false), plain);
     }
 
     #[test]

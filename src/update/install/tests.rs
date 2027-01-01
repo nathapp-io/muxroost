@@ -282,7 +282,7 @@ async fn a_failed_installer_restores_the_old_version() {
         let (copy, places) = old_copy(&fixture, "linux");
         let package = fetched(&fixture, kind).await;
         let result = install(&package, &copy, &places);
-        assert_eq!(result, Err(RESTORED.into()), "{kind}");
+        assert_eq!(result, Err(Error::Failed(RESTORED.into())), "{kind}");
         assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD, "{kind}");
         assert_eq!(mode(&copy.path), 0o755, "{kind}");
         assert_eq!(names(copy.path.parent().unwrap()), ["muxroost"]);
@@ -300,7 +300,7 @@ async fn an_installer_that_changed_nothing_leaves_the_copy_alone() {
     let package = fetched(&fixture, "early-exit").await;
     let before = fs::metadata(&copy.path).unwrap().ino();
     let result = install(&package, &copy, &places);
-    assert_eq!(result, Err(UNCHANGED.into()));
+    assert_eq!(result, Err(Error::Failed(UNCHANGED.into())));
     assert_eq!(fs::metadata(&copy.path).unwrap().ino(), before);
     assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD);
 }
@@ -313,7 +313,10 @@ fn changed_permissions_are_restored() {
         &fixture,
         "chmod 644 \"$HOME/.local/bin/muxroost\"\nexit 1\n",
     );
-    assert_eq!(install(&package, &copy, &places), Err(RESTORED.into()));
+    assert_eq!(
+        install(&package, &copy, &places),
+        Err(Error::Failed(RESTORED.into()))
+    );
     assert_eq!(mode(&copy.path), 0o755);
 }
 
@@ -359,7 +362,9 @@ async fn a_failed_backup_stops_before_installing() {
     write(&places.data, "not a directory");
     assert_eq!(
         install(&package, &copy, &places),
-        Err("Could not back up the current version".into())
+        Err(Error::Failed(
+            "Could not back up the current version".into()
+        ))
     );
     assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD);
 }
@@ -400,7 +405,10 @@ fn a_missing_program_or_app_is_restored() {
         let fixture = Fixture::new(&format!("missing-{os}"));
         let (copy, places) = old_copy(&fixture, os);
         let package = scripted(&fixture, script);
-        assert_eq!(install(&package, &copy, &places), Err(RESTORED.into()));
+        assert_eq!(
+            install(&package, &copy, &places),
+            Err(Error::Failed(RESTORED.into()))
+        );
         assert_eq!(fs::read_to_string(copy.executable()).unwrap(), OLD, "{os}");
         assert_eq!(mode(&copy.executable()), 0o755, "{os}");
         assert_eq!(names(copy.path.parent().unwrap()).len(), 1, "{os}");
@@ -415,12 +423,14 @@ fn a_failed_restore_names_the_backup() {
     let script = "rm -r \"$HOME/.local/bin\"\necho > \"$HOME/.local/bin\"\nexit 1\n";
     let package = scripted(&fixture, script);
     let backup = backup_path(&copy, &places);
+    let error = install(&package, &copy, &places).unwrap_err();
+    assert_eq!(error, Error::NotRestored(backup.clone()));
     assert_eq!(
-        install(&package, &copy, &places),
-        Err(format!(
+        error.to_string(),
+        format!(
             "The update failed and the previous version could not be restored. Its backup is at {}",
             backup.display()
-        ))
+        )
     );
     assert_eq!(fs::read_to_string(&backup).unwrap(), OLD);
 }
@@ -458,7 +468,7 @@ fn a_stuck_installer_is_stopped_with_everything_it_started() {
     let started = Instant::now();
     let limit = Duration::from_millis(500);
     let result = install_within(&package, &copy, &places, limit);
-    assert_eq!(result, Err(RESTORED.into()));
+    assert_eq!(result, Err(Error::Failed(RESTORED.into())));
     assert!(started.elapsed() < Duration::from_secs(2));
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD);

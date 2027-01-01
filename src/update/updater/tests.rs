@@ -1,6 +1,6 @@
 use super::*;
 use crate::update::{lock, tests::Fixture};
-use std::{fs, thread};
+use std::{ffi::OsString, fs, process::Command, sync::Arc, thread};
 
 const NEXT: Version = Version(9, 0, 0);
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -129,6 +129,18 @@ fn a_second_request_while_busy_is_ignored() {
     }
 }
 
+// Records what would be sent, instead of showing a notification.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn announcements(updater: &mut Updater) -> mpsc::Receiver<Vec<OsString>> {
+    let (sent, received) = mpsc::channel();
+    updater.announce = Arc::new(move |command: Command| {
+        let mut words = vec![command.get_program().to_owned()];
+        words.extend(command.get_args().map(ToOwned::to_owned));
+        sent.send(words).unwrap();
+    });
+    received
+}
+
 // An installed copy in a temporary home, with a newer release already found.
 fn ready(fixture: &Fixture) -> Updater {
     let root = fs::canonicalize(&fixture.dir).unwrap();
@@ -191,6 +203,59 @@ fn a_refused_install_stays_until_the_user_acts() {
     // Moving on from the message resumes the schedule.
     updater.phase = Phase::Idle;
     assert!(updater.due(true, HOUR, tomorrow));
+}
+
+#[test]
+fn settings_offer_no_retry_after_a_failed_restore() {
+    const WHY: &str = "Its backup is somewhere.";
+    let mut app = crate::App::empty(Default::default(), vec![], String::new());
+    app.settings = true;
+    // Nothing here may reach the network if the button is not disabled.
+    app.updates.source.curl = "/missing/curl".into();
+    app.updates.latest = Some(NEXT);
+    app.updates.phase = Phase::Stuck(WHY.into());
+    let shown = crate::trust_tests::painted(&mut app);
+    let has = |text: &str| shown.lines().any(|line| line == text);
+    for text in [WHY, "9.0.0 is available", "What's new", "Check now"] {
+        assert!(has(text), "{text}: {shown}");
+    }
+    assert!(!has("Try again"), "{shown}");
+    assert!(!has("Update and restart"), "{shown}");
+
+    click(&mut app, "Check now");
+    assert_eq!(app.updates.phase, Phase::Stuck(WHY.into()));
+}
+
+// Clicks what is painted as `label`.
+fn click(app: &mut crate::App, label: &str) {
+    let ctx = egui::Context::default();
+    let mut pos = None;
+    for _ in 0..3 {
+        for shape in ctx.run(Default::default(), |ctx| app.render(ctx)).shapes {
+            if let egui::Shape::Text(text) = shape.shape {
+                if text.galley.text() == label {
+                    pos = Some(text.pos + text.galley.rect.center().to_vec2());
+                }
+            }
+        }
+    }
+    let pos = pos.unwrap();
+    for pressed in [true, false] {
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ];
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render(ctx));
+    }
 }
 
 #[test]
@@ -373,6 +438,78 @@ mod linux {
         assert_eq!(fs::read_to_string(exe).unwrap(), "old");
         assert!(!fixture.dir.join("data/previous").exists());
         drop(held);
+    }
+
+    // An installer that leaves nothing the backup could be restored over.
+    fn no_way_back(fixture: &Fixture) -> (Updater, String) {
+        let wreck = "rm -r \"$HOME/.local/bin\"\necho > \"$HOME/.local/bin\"\nexit 1\n";
+        fs::write(fixture.dir.join("installer-check"), wreck).unwrap();
+        release(fixture, "checked-install");
+        let updater = ready(fixture);
+        let why = format!(
+            "The update failed and the previous version could not be restored. \
+             Its backup is at {}",
+            fs::canonicalize(&fixture.dir)
+                .unwrap()
+                .join("data/previous/muxroost")
+                .display()
+        );
+        (updater, why)
+    }
+
+    #[test]
+    fn a_failed_restore_is_final_and_announced() {
+        let fixture = Fixture::new("state-stuck");
+        let rt = Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let (mut updater, why) = no_way_back(&fixture);
+        let sent = announcements(&mut updater);
+        updater.start(&rt, &ctx);
+        settle(&mut updater);
+        let stuck = Phase::Stuck(why.clone());
+        assert_eq!(updater.phase, stuck);
+
+        let words = sent.try_recv().unwrap();
+        assert_eq!(words[0], "notify-send");
+        // The text is one argument of its own, never part of a script.
+        assert_eq!(words.last().unwrap(), why.as_str());
+        assert!(sent.try_recv().is_err());
+
+        // Nothing replaces it for the rest of the session.
+        let tomorrow = SystemTime::now() + 25 * HOUR;
+        assert!(updater.busy());
+        assert_eq!(updater.wait(true, HOUR, tomorrow), None);
+        updater.check(&rt, &ctx);
+        assert_eq!(updater.phase, stuck);
+        updater.start(&rt, &ctx);
+        assert_eq!(updater.phase, stuck);
+        assert!(lock_is_free(&fixture));
+    }
+
+    #[test]
+    fn a_failed_restore_is_announced_after_the_window_closes() {
+        let fixture = Fixture::new("state-stuck-quit");
+        let rt = Runtime::new().unwrap();
+        let (mut updater, why) = no_way_back(&fixture);
+        let sent = announcements(&mut updater);
+        let backup = fixture.dir.join("data/previous/muxroost");
+        updater.start(&rt, &egui::Context::default());
+        wait_until(&mut updater, |_| backup.exists());
+        drop(rt);
+        assert_eq!(sent.try_recv().unwrap().last().unwrap(), why.as_str());
+    }
+
+    #[test]
+    fn an_ordinary_failure_is_not_announced() {
+        let fixture = Fixture::new("state-quiet");
+        release(&fixture, "broken-install");
+        let rt = Runtime::new().unwrap();
+        let mut updater = ready(&fixture);
+        let sent = announcements(&mut updater);
+        updater.start(&rt, &egui::Context::default());
+        settle(&mut updater);
+        assert!(matches!(updater.phase, Phase::Failed(_)));
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]

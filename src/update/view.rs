@@ -48,7 +48,8 @@ impl App {
             (Phase::Done, _) => {
                 ui.label("Restarting…");
             }
-            (Phase::Failed(why), _) => self.failed_update(ui, &why),
+            (Phase::Failed(why), _) => self.failed_update(ui, &why, true),
+            (Phase::Stuck(why), _) => self.failed_update(ui, &why, false),
             _ => {}
         }
     }
@@ -98,7 +99,7 @@ impl App {
         }
     }
 
-    fn failed_update(&mut self, ui: &mut Ui, why: &str) {
+    fn failed_update(&mut self, ui: &mut Ui, why: &str, retry: bool) {
         ui.colored_label(RED, why);
         let latest = self.updates.latest;
         ui.horizontal_wrapped(|ui| {
@@ -107,7 +108,7 @@ impl App {
             }
             // With no version known, this still leads to the releases.
             self.release_notes(ui, latest);
-            if ui.button("Try again").clicked() {
+            if retry && ui.button("Try again").clicked() {
                 // Back to the warning, never straight into an install.
                 if latest.is_some() && self.updates.installed.is_some() {
                     self.updates.phase = Phase::Confirm;

@@ -84,12 +84,48 @@ fn reap_children() {
     }
 }
 
+// Why an install failed.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Error {
+    // A working copy is installed, so it is worth trying again.
+    Failed(String),
+    // It may not be, and the backup at this path is the way back. Trying again
+    // could replace that backup with a broken copy.
+    NotRestored(PathBuf),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Failed(why) => f.write_str(why),
+            Error::NotRestored(backup) => write!(
+                f,
+                "The update failed and the previous version could not be restored. \
+                 Its backup is at {}",
+                backup.display()
+            ),
+        }
+    }
+}
+
+impl From<&str> for Error {
+    fn from(why: &str) -> Self {
+        Error::Failed(why.into())
+    }
+}
+
+impl From<String> for Error {
+    fn from(why: String) -> Self {
+        Error::Failed(why)
+    }
+}
+
 // Blocks until done, so call it on a blocking thread.
 pub(crate) fn install(
     package: &Package,
     installed: &Installed,
     places: &Places,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     install_within(package, installed, places, INSTALL_LIMIT)
 }
 
@@ -107,7 +143,7 @@ fn install_within(
     installed: &Installed,
     places: &Places,
     limit: Duration,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let backup = backup_path(installed, places);
     replace(&installed.path, &backup).map_err(|_| "Could not back up the current version")?;
     // An installer can report success and still leave the wrong program behind.
@@ -122,10 +158,7 @@ fn install_within(
     Err(match replace(&backup, &installed.path) {
         Ok(()) => "The update could not be installed. Your previous version was restored.".into(),
         Err(_) if untouched(installed, &backup) => unchanged.into(),
-        Err(_) => format!(
-            "The update failed and the previous version could not be restored. Its backup is at {}",
-            backup.display()
-        ),
+        Err(_) => Error::NotRestored(backup),
     })
 }
 
