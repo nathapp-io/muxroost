@@ -69,8 +69,9 @@ for pass in clean reinstall; do
             cmp "$pkg/MuxRoost.app/Contents/MacOS/muxroost" "$binary"
             test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 11.0
             if test "${1:-}" = --universal; then
-                lipo "$binary" -verify_arch arm64 x86_64
+                archs=$(lipo -archs "$binary")
                 for arch in arm64 x86_64; do
+                    case " $archs " in *" $arch "*) ;; *) exit 1 ;; esac
                     codesign --verify --strict --architecture "$arch" "$app"
                     test "$(otool -arch "$arch" -l "$binary" | awk '/minos|^ *version [0-9]/ {print $2; exit}')" = 11.0
                 done
