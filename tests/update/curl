@@ -1,0 +1,30 @@
+#!/bin/sh
+# Stands in for curl in update tests. The releases address is
+# https://fixture.invalid followed by the directory that holds the answers.
+[ "$1" = "-q" ] || exit 90
+case " $* " in
+*" --proto =https "*) ;;
+*) exit 90 ;;
+esac
+
+out=
+while [ "$#" -gt 1 ]; do
+    [ "$1" = "--output" ] && out=$2
+    shift
+done
+url=${1#https://fixture.invalid}
+
+case $url in
+*/latest)
+    cat "${url%/latest}/redirect" 2>/dev/null || exit 22
+    ;;
+*)
+    # <releases>/download/<tag>/<asset> is answered by <dir>/<tag>/<asset>.
+    asset=${url##*/}
+    rest=${url%/*}
+    tag=${rest##*/}
+    dir=${rest%/download/*}
+    [ -f "$dir/$tag/$asset" ] || exit 22
+    cp "$dir/$tag/$asset" "$out"
+    ;;
+esac

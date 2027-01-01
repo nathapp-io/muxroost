@@ -1,6 +1,10 @@
-// Version rules for in-app updates.
+// Version rules for in-app updates, and asking GitHub for the newest release.
 
-use std::fmt;
+use std::{fmt, io::ErrorKind, path::PathBuf, process::Stdio};
+use tokio::process::Command;
+
+// Deliberately not configurable: whoever picks this address picks what we install.
+const RELEASES: &str = "https://github.com/nathapp-io/muxroost/releases";
 
 // Field order makes the derived ordering compare major, minor, then patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,9 +42,169 @@ pub(crate) fn newer(current: &str, latest: Version) -> bool {
     parse(core).is_some_and(|core| latest > core || (preview && latest == core))
 }
 
+// Where releases come from. Only tests build one that differs from the default.
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub curl: PathBuf,
+    pub releases: String,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Source {
+            curl: "curl".into(),
+            releases: RELEASES.into(),
+        }
+    }
+}
+
+impl Source {
+    // GitHub redirects /latest to the newest final release's tag page, so the
+    // redirect target alone names the version.
+    pub(crate) async fn latest(&self) -> Result<Version, String> {
+        const UNREACHABLE: &str = "Could not reach GitHub";
+        let output = self
+            .curl(20)
+            .args(["--output", "/dev/null", "--write-out", "%{redirect_url}"])
+            .arg(format!("{}/latest", self.releases))
+            .output()
+            .await
+            .map_err(|error| match error.kind() {
+                ErrorKind::NotFound => "Install curl to check for updates".to_string(),
+                _ => format!("Could not run curl: {error}"),
+            })?;
+        if !output.status.success() {
+            return Err(UNREACHABLE.into());
+        }
+        // Anything but our own tag page, such as a captive portal, is refused.
+        String::from_utf8_lossy(&output.stdout)
+            .strip_prefix(&format!("{}/tag/", self.releases))
+            .and_then(release_tag)
+            .ok_or_else(|| "GitHub returned an unexpected release".into())
+    }
+
+    pub(crate) fn page(&self, version: Version) -> String {
+        format!("{}/tag/v{version}", self.releases)
+    }
+
+    // -q must come first for curl to ignore .curlrc. Redirects stay on HTTPS.
+    fn curl(&self, seconds: u32) -> Command {
+        let mut command = Command::new(&self.curl);
+        command
+            .args(["-q", "--silent", "--show-error"])
+            .args(["--proto", "=https", "--proto-redir", "=https"])
+            .args(["--connect-timeout", "10", "--max-time"])
+            .arg(seconds.to_string())
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    const UNEXPECTED: &str = "GitHub returned an unexpected release";
+
+    // A releases address backed by its own directory, which the fake curl reads.
+    struct Fixture {
+        dir: PathBuf,
+        source: Source,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("muxroost-update-{}-{name}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let source = Source {
+                curl: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/update/curl").into(),
+                releases: format!("https://fixture.invalid{}", dir.display()),
+            };
+            Fixture { dir, source }
+        }
+
+        async fn latest_after(&self, redirect: &str) -> Result<Version, String> {
+            fs::write(self.dir.join("redirect"), redirect).unwrap();
+            self.source.latest().await
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn latest_reads_the_release_redirect() {
+        let fixture = Fixture::new("latest");
+        let tag = format!("{}/tag/v0.6.0", fixture.source.releases);
+        assert_eq!(fixture.latest_after(&tag).await, Ok(Version(0, 6, 0)));
+        assert_eq!(fixture.source.page(Version(0, 6, 0)), tag);
+    }
+
+    #[tokio::test]
+    async fn portals_and_odd_tags_are_not_updates() {
+        let fixture = Fixture::new("portals");
+        let preview = format!("{}/tag/v0.6.0-preview.1", fixture.source.releases);
+        // An empty redirect is a captive portal answering 200.
+        for redirect in [&preview, "https://portal.invalid/login", ""] {
+            assert_eq!(
+                fixture.latest_after(redirect).await,
+                Err(UNEXPECTED.into()),
+                "{redirect}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_curl_and_network_errors_are_explained() {
+        let fixture = Fixture::new("errors");
+        let missing = Source {
+            curl: "/missing/curl".into(),
+            ..fixture.source.clone()
+        };
+        assert_eq!(
+            missing.latest().await,
+            Err("Install curl to check for updates".into())
+        );
+        // With no redirect file the fake curl exits 22.
+        assert_eq!(
+            fixture.source.latest().await,
+            Err("Could not reach GitHub".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn downloads_are_copied_from_the_release_directory() {
+        let fixture = Fixture::new("download");
+        fs::create_dir(fixture.dir.join("v0.6.0")).unwrap();
+        fs::write(fixture.dir.join("v0.6.0/asset"), "package").unwrap();
+        let out = fixture.dir.join("out");
+        let download = |name: &str| {
+            let mut command = fixture.source.curl(20);
+            command.arg("--output").arg(&out).arg(format!(
+                "{}/download/v0.6.0/{name}",
+                fixture.source.releases
+            ));
+            command
+        };
+        assert!(download("asset").status().await.unwrap().success());
+        assert_eq!(fs::read_to_string(&out).unwrap(), "package");
+        let missing = download("absent").status().await.unwrap();
+        assert_eq!(missing.code(), Some(22));
+    }
+
+    #[test]
+    fn release_builds_use_the_official_address() {
+        assert_eq!(
+            Source::default().releases,
+            "https://github.com/nathapp-io/muxroost/releases"
+        );
+    }
 
     #[test]
     fn only_final_release_tags_are_accepted() {
