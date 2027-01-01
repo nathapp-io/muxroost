@@ -1,6 +1,6 @@
 // The update rows in Settings, and the dot that marks the Settings buttons.
 
-use super::{Phase, Version};
+use super::{updater::NOT_INSTALLED, Phase, Version};
 use crate::{
     dashboard::primary,
     egui::{self, vec2, Response, Ui},
@@ -9,13 +9,9 @@ use crate::{
 };
 use std::process::Stdio;
 
-const NOT_INSTALLED: &str =
-    "This copy was not installed with install.sh. Download the new version from the release page.";
-
 impl App {
     pub(crate) fn update_settings(&mut self, ui: &mut Ui) {
-        // No install starts without the restart warning, and no check
-        // replaces the warning while it waits for an answer.
+        // A question about a release that is no longer known is dropped.
         if self.updates.phase == Phase::Confirm && self.updates.latest.is_none() {
             self.updates.phase = Phase::Idle;
         }
@@ -54,9 +50,6 @@ impl App {
             (Phase::Failed(why), _) => self.failed_update(ui, &why),
             _ => {}
         }
-        // Settings shows no notices of its own, and this is where a release
-        // page that will not open is reported.
-        self.notice.show(ui);
     }
 
     fn available_update(&mut self, ui: &mut Ui, version: Version) {

@@ -328,7 +328,18 @@ fn settings_describe_each_update_state() {
     const CHECK: [&str; 2] = ["Check for updates automatically", "Check now"];
     const DETACH: &str = "Open terminals will detach. Their tmux sessions keep running.";
     let mut app = settings_app();
-    assert_shows(&mut app, &CHECK, &["MuxRoost is up to date", AVAILABLE]);
+    assert_shows(
+        &mut app,
+        &CHECK,
+        &[
+            "MuxRoost is up to date",
+            AVAILABLE,
+            "What's new",
+            "Update and restart",
+            "Try again",
+            "Restart and update",
+        ],
+    );
 
     app.updates.phase = Phase::Checking;
     assert_shows(&mut app, &["Checking for updates…"], &[]);
@@ -515,7 +526,8 @@ fn a_release_page_that_cannot_open_is_reported_in_settings() {
     let mut app = settings_app();
     app.page_errors.0.send(()).unwrap();
     app.sync(&egui::Context::default());
-    assert_shows(&mut app, &["Error · Could not open the release page"], &[]);
+    const FAILED: &str = "Error · Could not open the release page";
+    assert_eq!(lines(&mut app).iter().filter(|l| *l == FAILED).count(), 1);
 }
 
 // Clicks leftwards along the toolbar until the Settings icon answers. It has no text.

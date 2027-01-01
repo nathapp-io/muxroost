@@ -25,6 +25,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 const STOPPED: &str = "The update stopped unexpectedly";
+pub(crate) const NOT_INSTALLED: &str =
+    "This copy was not installed with install.sh. Download the new version from the release page.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
@@ -190,9 +192,7 @@ impl Updater {
     // What an install would replace, and with which release.
     fn target(&self) -> Result<(Version, Installed, Places), String> {
         let (Some(installed), Some(places)) = (&self.installed, &self.places) else {
-            return Err("This copy was not installed with install.sh. \
-                        Download the new version from the release page."
-                .into());
+            return Err(NOT_INSTALLED.into());
         };
         // An unknown path resolves to nothing, so it is refused as replaced.
         let exe = self.exe.clone().map_or_else(std::env::current_exe, Ok);

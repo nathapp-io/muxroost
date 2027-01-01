@@ -684,6 +684,9 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
+        // Settings returns before the dashboard's notice, and a release page
+        // that will not open is reported here.
+        self.notice.show(ui);
         ui.heading("Settings");
         ui.label(format!(
             "MuxRoost {}   ·   {}",
