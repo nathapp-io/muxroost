@@ -31,7 +31,7 @@ fn identity(path: &Path) -> Option<Identity> {
     Some((file.dev(), file.ino(), file.mtime(), file.mtime_nsec()))
 }
 
-fn executable_in(path: &Path, app: bool) -> PathBuf {
+pub(super) fn executable_in(path: &Path, app: bool) -> PathBuf {
     if app {
         path.join(APP_EXECUTABLE)
     } else {

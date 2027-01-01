@@ -1,5 +1,6 @@
 // Version rules for in-app updates, and asking GitHub for the newest release.
 
+pub(crate) mod install;
 pub(crate) mod package;
 
 use std::{fmt, io::ErrorKind, path::PathBuf, process::Stdio};
