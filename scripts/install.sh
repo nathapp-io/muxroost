@@ -28,6 +28,13 @@ EOF
     app="$apps/MuxRoost.app"
     new="$apps/.MuxRoost.app.new"
     old="$apps/.MuxRoost.app.old"
+    # However the script ends, put the old app back if no app took its place.
+    restore() {
+        if [ ! -e "$app" ] && [ -e "$old" ]; then mv "$old" "$app"; fi
+        rm -rf "$new"
+    }
+    trap restore EXIT
+    trap 'exit 1' HUP INT TERM
     mkdir -p "$apps"
     # An interrupted install can leave the only good copy in $old.
     if [ ! -e "$app" ] && [ -e "$old" ]; then mv "$old" "$app"; fi
@@ -35,11 +42,9 @@ EOF
     ditto MuxRoost.app "$new"
     codesign --verify --strict "$new"
     if [ -e "$app" ]; then mv "$app" "$old"; fi
-    if ! mv "$new" "$app"; then
-        if [ -e "$old" ]; then mv "$old" "$app"; fi
-        exit 1
-    fi
-    rm -rf "$old"
+    mv "$new" "$app"
+    # The new app is in place, so a leftover copy is not a failed install.
+    rm -rf "$old" || echo "Warning: could not remove $old" >&2
     echo "Installed $app"
     ;;
  *) exit 1 ;;
