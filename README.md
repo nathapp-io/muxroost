@@ -35,11 +35,12 @@ An update keeps one backup of the version it replaced, in `previous` inside the 
 cp ~/.local/share/muxroost/previous/muxroost ~/.local/bin/muxroost
 ```
 
-On macOS remove the installed app first so that no newer files stay behind.
+On macOS remove the installed app first so that no newer files stay behind. This command does nothing if there is no backup.
 
 ```sh
-rm -rf ~/Applications/MuxRoost.app
-ditto ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.app ~/Applications/MuxRoost.app
+test -d ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.app &&
+  rm -rf ~/Applications/MuxRoost.app &&
+  ditto ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.app ~/Applications/MuxRoost.app
 ```
 
 ## Daily use
