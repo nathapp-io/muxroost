@@ -41,7 +41,7 @@ MuxRoost 0.5.1 · linux
 - The status line also covers: checking, up to date, downloading, installing, and failed with a reason and **Try again**.
 - **What's new** opens the release page in the browser.
 - The dashboard's Settings button gets a small dot when an update is available. Mini and desktop notifications stay unchanged. **(call)**
-- **Update and restart** first says that open terminals will detach, their sessions keep running, and tabs return if **Restore open tabs** is on. **(call)**
+- **Update and restart** first says that open terminals will detach, their sessions keep running, and which tabs will return. With **Restore open tabs** on, only tabs on saved hosts and this computer's default connection are kept. **(call)**
 - Copies not installed by `install.sh` see the notice and **What's new**, but no update button.
 
 ## Checking
