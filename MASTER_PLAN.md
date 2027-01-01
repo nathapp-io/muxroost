@@ -17,15 +17,16 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 
 ## In-app update checks
 
-Not yet released. Checked on 1 January 2027 on Linux x86_64 (Ubuntu), on a private Xvfb display with no window manager, a private D-Bus session and tmux server, and temporary home and data directories.
+Not yet released. Checked on 1 January 2027 on Linux x86_64 (Ubuntu). The app runs below used a private Xvfb display with no window manager, a private D-Bus session and tmux server, and temporary home and data directories. Except where noted, they used local 9.0.0 and 9.0.1 builds of the final code and a local release served by a stand-in `curl`.
 
-- **Passed** — `scripts/verify.sh` (317 Rust tests, 5 ignored, plus hooks, tmux, formatting, Clippy and the release build), `scripts/package.sh` and `tests/package.sh`.
-- **Passed, refusal against the published release** — A build lowered to 0.5.0 downloaded the real 0.5.1 and showed **The new version cannot run on this computer**. The installed files were unchanged and the window opened by the trial run closed.
-- **Passed, update between local builds** — 9.0.0 updated to 9.0.1 from a local release served by a stand-in `curl`. One window returned as 9.0.1 with the same launch file, the tmux job kept its process and one indicator was registered afterwards. The tab for the default local host returned as a placeholder and attached on click.
-- **Passed** — The README restore steps brought back 9.0.0.
-- **Fixed and passed, no defunct processes** — The first runs left the old indicator helper and attach client as zombies after the restart. Repeated with the fix, on a named tmux socket and on the default local host, with a tab open and a job running: the new process had no defunct children and no old client stayed attached.
-- **Fixed and passed, restart warning** — It had promised that every tab would return. In the repeated runs it said **Your tabs will not be restored** for the named socket, where no tab returned, and **Your tabs will return after the restart** for the default local host, where the tab did. The wording for a mix of saved and unsaved tabs is covered by tests only.
-- **Not yet done on Linux** — A real tray panel (the indicator count came from a stand-in watcher), Wayland, focus after reopening, and **What's new** opening a browser.
+- **Passed, outside that display** — `scripts/verify.sh` (317 Rust tests, 5 ignored, plus hooks, tmux, formatting, Clippy and the release build), `scripts/package.sh` and `tests/package.sh` without `--desktop`, run from the checkout with no display.
+- **Passed, update** — On the default local host with a terminal tab open and a job in tmux, one window returned as 9.0.1 with the same launch file. The job kept its process, the tab returned as a placeholder and attached on click, the new process had no defunct children and no old client stayed attached. The backup reported 9.0.0, the launcher and icons were in place and no `.new` file was left.
+- **Passed, restore and second update** — The README command for Linux brought back 9.0.0. Updating again then succeeded with the lock file from the first update still there.
+- **Passed, two copies running** — After one copy updated, the other refused with **MuxRoost was replaced while running. Quit and reopen it.** The installed 9.0.1 and the 9.0.0 backup were not touched. Two overlapping installs were not tried in the app.
+- **Passed, failed restore** — A package whose installer removed the app and blocked the restore. The message named the backup, **Try again** was absent, **Check now** was disabled and a stand-in `notify-send` received the message.
+- **Passed, earlier build, refusal against the published release** — A build lowered to 0.5.0 downloaded the real 0.5.1 and showed **The new version cannot run on this computer**. The installed files were unchanged and the window opened by the trial run closed. Not repeated on the final code.
+- **Passed, earlier build, named tmux socket** — The warning said **Your tabs will not be restored**, no tab returned, the job kept its process and there were no defunct children. Not repeated on the final code. The wording for a mix of saved and unsaved tabs is covered by tests only.
+- **Not yet done on Linux** — A real tray panel (the indicator came from a stand-in watcher), a real notification service, a window manager, Wayland, focus after reopening, and **What's new** opening a browser.
 - **Not yet done on macOS** — The update and reopen, tmux and tab survival, a duplicated menu bar icon, whether Gatekeeper blocks the app, whether notification or Terminal permissions are requested again, the restore steps and the installer change.
 
 Before release, run the macOS checks. The first version with the updater is installed by hand, so publish a small follow-up release soon and confirm the update from the published files on both systems.
