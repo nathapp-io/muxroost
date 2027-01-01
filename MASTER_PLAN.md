@@ -15,6 +15,20 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#11](https://github.com/nathapp-io/muxroost/issues/11) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## In-app update checks
+
+Not yet released. Checked on 1 January 2027 on Linux x86_64 (Ubuntu), on a private Xvfb display with no window manager, a private D-Bus session and tmux server, and temporary home and data directories.
+
+- **Passed** — `scripts/verify.sh` (304 Rust tests, 5 ignored, plus hooks, tmux, formatting, Clippy and the release build), `scripts/package.sh` and `tests/package.sh`.
+- **Passed, refusal against the published release** — A build lowered to 0.5.0 downloaded the real 0.5.1 and showed **The new version cannot run on this computer**. The installed files were unchanged and the window opened by the trial run closed.
+- **Passed, update between local builds** — 9.0.0 updated to 9.0.1 from a local release served by a stand-in `curl`. One window returned as 9.0.1 with the same launch file, the tmux job kept its process and one indicator was registered afterwards. The tab for the default local host returned as a placeholder and attached on click.
+- **Passed** — The README restore steps brought back 9.0.0.
+- **Open: defunct processes** — After the restart the old indicator helper and attach client stay as zombies under the new process. Reap them before the restart.
+- **Open: restart warning** — It promises that tabs will return, but tabs on temporary hosts other than the default local host are not saved.
+- **Not yet done on macOS** — The update and reopen, tmux and tab survival, a duplicated menu bar icon, whether Gatekeeper blocks the app, whether notification or Terminal permissions are requested again, the restore steps and the installer change.
+
+Before release, run the macOS checks. The first version with the updater is installed by hand, so publish a small follow-up release soon and confirm the update from the published files on both systems.
+
 ## 0.5.1 release checks
 
 0.5.1 has the same application code as 0.5.0 and corrects links in the documentation. The checks recorded for 0.5.0 below still apply. The Release workflow verifies both platform packages before publication.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Update from Settings. MuxRoost checks GitHub for a newer release shortly after startup and daily, marks the Settings button with a dot, and installs the new version and reopens when you choose. The previous version is kept as a backup. Turn off **Check for updates automatically** to stop the requests. Updating needs `curl`. 0.5.1 and earlier must be updated by hand once.
+- Print the version with `muxroost --version`.
+- On macOS, make the installer replace the app instead of copying over it, which could leave old files behind and break the signature.
 - Show nax sessions as waiting when nax asks a question, including while background shells are running.
 
 ## 0.5.1
