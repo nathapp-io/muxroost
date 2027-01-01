@@ -53,6 +53,10 @@ fixture() {
         printf '/dev/pts/66|0|%%66|claude||321 $3 @4 %%66 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/67|0|%%67|claude|idle:claude-789|321 $3 @4 %%67 10 20 0\tidle:claude-789\tclaude\tdev|test\n'
         printf '/dev/pts/68|0|%%68|claude||321 $3 @4 %%68 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/69|0|%%69|nax||321 $3 @4 %%69 10 20 0\t\tnax\tdev|test\n'
+        printf '/dev/pts/70|0|%%70|nax||321 $3 @4 %%70 10 20 0\t\tnax\tdev|test\n'
+        printf '/dev/pts/71|0|%%71|nax||321 $3 @4 %%71 10 20 0\t\tnax\tdev|test\n'
+        printf '/dev/pts/72|0|%%72|nax||321 $3 @4 %%72 10 20 0\t\tnax\tdev|test\n'
         printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
@@ -116,6 +120,10 @@ fixture() {
         %66) printf '%s\n' '❯ private-text' '────────' '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents · ↓ to man…' '  ● main' '  ○ general-purpose  Grepping private-text… 2m 11s · ↓ 260.0k tokens' ;;
         %67) printf '%s\n' '❯ ' '← 4 agents' '● main' '○ Explore  Reading… 12s · ↓ 500 tokens' '○ Plan  Done' '○ general-purpose  Searching… 1m · ↓ 1.2k tokens' ;;
         %68) printf '%s\n' '○ Explore  Searching… 12s · ↓ 500 tokens' '❯ ' '← 2 agents' '● main' '○ Explore  Done' ;;
+        %69) printf '%s\n' '✢ Writing… (7m 12s · ↑ 88.1k ↓ 19.6k tokens · esc to close and stop)' '────────' 'nax asks      expires in 8:36' 'private-text' '❯ 1. private-text' '  private-text' '  2. private-text' '  Other...' 'enter chooses · 1-3 picks · down for Other · esc declines' '────────' '⏵⏵ full · esc to close and stop      1 shell · 83.0k/1M ctx (8%) · $0.01' ;;
+        %70) printf '%s\n' 'nax asks' 'private-text' '────────' '❯ private-text' '────────' '⏵⏵ full · esc again to close and stop      1 shell' ;;
+        %71) printf '%s\n' 'nax asks' '❯ [x] 1. private-text' 'space toggles · enter continues · esc declines' '────────' '⏵⏵ full · esc to close' ;;
+        %72) printf '%s\n' 'enter chooses · 1-3 picks · esc declines' '✢ Writing… (2s · esc to interrupt)' '⏵⏵ full · esc to interrupt      1 shell' ;;
         %63) printf '\n\n' ;;
         %62) echo '[17:50:54] ⚠ coding-tool Edit error old_string not found' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;

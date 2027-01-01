@@ -86,7 +86,9 @@ END {
                 s ~ /allow once[[:space:]]+allow always[[:space:]]+reject/)) waiting = 1
             if (i <= 5 && s ~ /tab[[:space:]]+agents[[:space:]]+ctrl\+p[[:space:]]+commands/) idle = 1
         } else if (agent == "nax") {
-            if (!busy && s ~ /esc to deny|esc to cancel|type your answer · enter to send|approval required/) waiting = 1
+            # Question cards end in "esc declines". Their footer names closing the
+            # card instead of interrupting, even after the answer has been started.
+            if (!busy && s ~ /esc to deny|esc to cancel|esc declines|esc (again )?to close and stop|type your answer · enter to send|approval required/) waiting = 1
             if (i <= 4 && s ~ /\/ commands|shift\+tab to cycle/) idle = 1
             if (s ~ /starting chat · ctrl\+c to cancel/) busy = 1
         }

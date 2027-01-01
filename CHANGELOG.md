@@ -1,5 +1,9 @@
 # MuxRoost changelog
 
+## Unreleased
+
+- Show nax sessions as waiting when nax asks a question, including while background shells are running.
+
 ## 0.5.1
 
 The app works the same as 0.5.0. If you already run 0.5.0, you do not need to update.
