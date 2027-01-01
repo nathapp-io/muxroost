@@ -97,6 +97,8 @@ pub(crate) fn still_running_from(installed: &Installed, exe: &Path) -> Result<()
 // A release that passed every check, extracted and ready to install.
 pub(crate) struct Package {
     pub dir: PathBuf,
+    // Says which release was checked. Only tests read it back.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub version: Version,
 }
 

@@ -690,6 +690,7 @@ impl App {
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS
         ));
+        self.update_settings(ui);
         ui.separator();
         ui.checkbox(&mut self.prefs.quiet, "Quiet mode");
         ui.colored_label(
@@ -2147,9 +2148,10 @@ impl App {
                             if theme::icon_button(ui, theme::Icon::Minimize, "Minimize").clicked() {
                                 ctx.send_viewport_cmd(Win::Minimized(true));
                             }
-                            if theme::tool_button(ui, theme::ToolIcon::Settings, "Settings", true)
-                                .clicked()
-                            {
+                            let settings =
+                                theme::tool_button(ui, theme::ToolIcon::Settings, "Settings", true);
+                            self.settings_badge(ui, &settings);
+                            if settings.clicked() {
                                 self.workspace.dashboard();
                                 self.settings = true;
                                 self.host_drawer = false;
@@ -2201,7 +2203,9 @@ impl App {
                             self.resize(ctx);
                         }
                         self.pin_window(ui);
-                        if ui.button("Settings").clicked() {
+                        let settings = ui.button("Settings");
+                        self.settings_badge(ui, &settings);
+                        if settings.clicked() {
                             self.workspace.dashboard();
                             self.settings = !self.settings;
                             self.host_drawer = false;

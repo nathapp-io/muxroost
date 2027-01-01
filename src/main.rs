@@ -16,8 +16,6 @@ mod sidebar;
 mod split;
 mod terminal;
 mod theme;
-// Remove the allow once the app uses the module.
-#[allow(dead_code)]
 mod update;
 mod workspace;
 
@@ -277,6 +275,8 @@ struct App {
     tx: mpsc::Sender<Reply>,
     rx: mpsc::Receiver<Reply>,
     handoff_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
+    // The desktop opener could not show a release page.
+    page_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
     updates: update::Updater,
     watch: Option<Watch>,
     preview_key: Option<sessions::Key>,
@@ -386,6 +386,7 @@ impl App {
             tx,
             rx,
             handoff_errors: mpsc::channel(),
+            page_errors: mpsc::channel(),
             updates: Default::default(),
             watch: None,
             preview_key: None,
@@ -945,6 +946,9 @@ impl App {
         self.check_resume(Instant::now(), SystemTime::now());
         if self.notice.is_empty() && self.handoff_errors.1.try_recv().is_ok() {
             self.notice.error(terminal::HANDOFF_ERROR);
+        }
+        if self.notice.is_empty() && self.page_errors.1.try_recv().is_ok() {
+            self.notice.error("Could not open the release page");
         }
         while let Ok(r) = self.rx.try_recv() {
             let s = &mut self.servers[r.id];

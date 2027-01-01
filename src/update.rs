@@ -3,9 +3,8 @@
 pub(crate) mod install;
 pub(crate) mod package;
 mod updater;
+pub(crate) mod view;
 
-// Only tests name Phase outside the module until there is a view for it.
-#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use updater::Phase;
 pub(crate) use updater::Updater;
 

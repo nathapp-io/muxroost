@@ -279,7 +279,9 @@ impl App {
                 self.dialog = Some(Dialog::History);
                 self.host_drawer = false;
             }
-            if ui.add(button("Settings")).clicked() {
+            let settings = ui.add(button("Settings"));
+            self.settings_badge(ui, &settings);
+            if settings.clicked() {
                 self.workspace.dashboard();
                 self.settings = true;
                 self.host_drawer = false;
