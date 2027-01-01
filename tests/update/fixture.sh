@@ -22,6 +22,8 @@ target='"$HOME/.local/bin/muxroost"'
     printf '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nmkdir -p "$HOME/.local/bin"\n'
     # Long enough that a caller which does not wait is sure to be caught.
     [ "$kind" != slow-install ] || printf 'sleep 1\n'
+    # Whatever the test wants checked from inside the installer.
+    [ "$kind" != checked-install ] || cat "$dir/installer-check"
     case $kind in
     early-exit) printf 'exit 1\n' ;;
     broken-install) printf 'echo broken > %s\nexit 1\n' "$target" ;;

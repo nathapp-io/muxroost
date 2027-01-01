@@ -1,6 +1,7 @@
 // Version rules for in-app updates, and asking GitHub for the newest release.
 
 pub(crate) mod install;
+mod lock;
 pub(crate) mod package;
 mod updater;
 pub(crate) mod view;

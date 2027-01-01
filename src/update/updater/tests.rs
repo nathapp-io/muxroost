@@ -1,5 +1,5 @@
 use super::*;
-use crate::update::tests::Fixture;
+use crate::update::{lock, tests::Fixture};
 use std::{fs, thread};
 
 const NEXT: Version = Version(9, 0, 0);
@@ -300,6 +300,79 @@ mod linux {
         assert_eq!(updater.phase, Phase::Done);
         assert_eq!(reported(updater.exe.as_ref().unwrap()), "muxroost 9.0.0\n");
         assert_eq!(work_dirs(&fixture.dir.join("data")), 0);
+        assert!(lock_is_free(&fixture));
+    }
+
+    const BUSY: &str = "Another copy of MuxRoost is installing an update.";
+
+    fn lock_is_free(fixture: &Fixture) -> bool {
+        lock::acquire(&fixture.dir.join("data")).unwrap().is_some()
+    }
+
+    // Starts an update and returns once its download is held open.
+    fn held_download(fixture: &Fixture, updater: &mut Updater, rt: &Runtime) {
+        release(fixture, "good");
+        fs::write(fixture.dir.join("hold"), "").unwrap();
+        updater.start(rt, &egui::Context::default());
+        let stalled = fixture.dir.join("stalled");
+        wait_until(updater, |_| stalled.exists());
+    }
+
+    #[test]
+    fn a_copy_replaced_during_the_download_is_left_alone() {
+        let fixture = Fixture::new("state-replaced-meanwhile");
+        let rt = Runtime::new().unwrap();
+        let mut updater = ready(&fixture);
+        let exe = updater.exe.clone().unwrap();
+        let backup = fixture.dir.join("data/previous/muxroost");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, "older").unwrap();
+        held_download(&fixture, &mut updater, &rt);
+
+        // As another window or install.sh would: a new file renamed over it.
+        let newer = exe.with_extension("newer");
+        fs::write(&newer, "newer build").unwrap();
+        fs::rename(&newer, &exe).unwrap();
+        fs::remove_file(fixture.dir.join("hold")).unwrap();
+        settle(&mut updater);
+
+        let why = "MuxRoost was replaced while running. Quit and reopen it.";
+        assert_eq!(updater.phase, Phase::Failed(why.into()));
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "newer build");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "older");
+        assert!(lock_is_free(&fixture));
+        assert_eq!(work_dirs(&fixture.dir.join("data")), 0);
+    }
+
+    #[test]
+    fn the_installer_is_not_handed_the_lock() {
+        let fixture = Fixture::new("state-inherited");
+        // Fails the install if this shell holds the lock file open.
+        let check = "if ls -l /proc/$$/fd | grep -q update.lock; then exit 1; fi\n";
+        fs::write(fixture.dir.join("installer-check"), check).unwrap();
+        release(&fixture, "checked-install");
+        let rt = Runtime::new().unwrap();
+        let mut updater = ready(&fixture);
+        updater.start(&rt, &egui::Context::default());
+        settle(&mut updater);
+        assert_eq!(updater.phase, Phase::Done);
+        assert!(fixture.dir.join("data/update.lock").exists());
+    }
+
+    #[test]
+    fn an_update_waits_for_no_one_else_installing() {
+        let fixture = Fixture::new("state-locked");
+        release(&fixture, "good");
+        let rt = Runtime::new().unwrap();
+        let mut updater = ready(&fixture);
+        let held = lock::acquire(&fixture.dir.join("data")).unwrap();
+        updater.start(&rt, &egui::Context::default());
+        settle(&mut updater);
+        assert_eq!(updater.phase, Phase::Failed(BUSY.into()));
+        let exe = updater.exe.clone().unwrap();
+        assert_eq!(fs::read_to_string(exe).unwrap(), "old");
+        assert!(!fixture.dir.join("data/previous").exists());
+        drop(held);
     }
 
     #[test]
@@ -319,6 +392,7 @@ mod linux {
             settle(&mut updater);
             assert_eq!(updater.phase, Phase::Failed(why.into()), "{kind}");
             assert_eq!(work_dirs(&fixture.dir.join("data")), 0, "{kind}");
+            assert!(lock_is_free(&fixture), "{kind}");
         }
     }
 

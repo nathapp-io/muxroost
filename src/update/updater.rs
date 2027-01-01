@@ -2,8 +2,8 @@
 
 use super::{
     install::{self, Places},
-    newer,
-    package::{self, Installed},
+    lock, newer,
+    package::{self, Installed, Package},
     Reopen, Source, Version,
 };
 use eframe::egui;
@@ -165,8 +165,8 @@ impl Updater {
             let _ = tx.send(Message::Installing);
             repaint.request_repaint();
         };
-        let source = self.source.clone();
-        let install = update(source, version, installed, places, installing);
+        let (source, exe) = (self.source.clone(), self.exe.clone());
+        let install = update(source, version, installed, places, exe, installing);
         self.run_install(rt, ctx, install);
     }
 
@@ -194,9 +194,7 @@ impl Updater {
         let (Some(installed), Some(places)) = (&self.installed, &self.places) else {
             return Err(NOT_INSTALLED.into());
         };
-        // An unknown path resolves to nothing, so it is refused as replaced.
-        let exe = self.exe.clone().map_or_else(std::env::current_exe, Ok);
-        package::still_running_from(installed, &exe.unwrap_or_default())?;
+        running(installed, self.exe.clone())?;
         let version = self.latest.ok_or("There is no newer version to install")?;
         Ok((version, installed.clone(), places.clone()))
     }
@@ -252,6 +250,30 @@ impl Updater {
     }
 }
 
+// Refuses a copy that is no longer the one this process started from.
+// `exe` stands in for the running executable in tests.
+fn running(installed: &Installed, exe: Option<PathBuf>) -> Result<(), String> {
+    // An unknown path resolves to nothing, so it is refused as replaced.
+    let exe = exe.map_or_else(std::env::current_exe, Ok);
+    package::still_running_from(installed, &exe.unwrap_or_default())
+}
+
+// The download can take minutes, so the copy is checked again, and under a lock
+// that other windows respect, before anything is touched.
+fn install_alone(
+    package: &Package,
+    installed: &Installed,
+    places: &Places,
+    exe: Option<PathBuf>,
+) -> Result<(), String> {
+    // Held until the install, and any restore, is over.
+    let _lock = lock::acquire(&places.data)
+        .map_err(|_| "Could not lock the update folder")?
+        .ok_or("Another copy of MuxRoost is installing an update.")?;
+    running(installed, exe)?;
+    install::install(package, installed, places)
+}
+
 // The directory an update is downloaded and unpacked into, removed when dropped.
 struct WorkDir(PathBuf);
 
@@ -277,6 +299,7 @@ async fn update(
     version: Version,
     installed: Installed,
     places: Places,
+    exe: Option<PathBuf>,
     installing: impl FnOnce(),
 ) -> Result<(), String> {
     let asset = package::asset(std::env::consts::OS, std::env::consts::ARCH)
@@ -288,7 +311,7 @@ async fn update(
     // Quitting drops this task but waits for the blocking thread, so that thread
     // must own the directory the installer runs in.
     tokio::task::spawn_blocking(move || {
-        let result = install::install(&package, &installed, &places);
+        let result = install_alone(&package, &installed, &places, exe);
         drop(work);
         result
     })

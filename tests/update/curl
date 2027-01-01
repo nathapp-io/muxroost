@@ -33,6 +33,14 @@ case $url in
     dir=${rest%/download/*}
     # A test can hold a download open, to quit while it runs. exec, so that
     # killing curl leaves nothing behind.
+    # Or hold it until the test removes the file, to change things meanwhile.
+    # Bounded, so that a failing test leaves nothing running.
+    waited=0
+    while [ -f "$dir/hold" ] && [ "$waited" -lt 400 ]; do
+        : > "$dir/stalled"
+        sleep 0.05
+        waited=$((waited + 1))
+    done
     if [ -f "$dir/stall" ]; then
         : > "$dir/stalled"
         exec sleep 30
