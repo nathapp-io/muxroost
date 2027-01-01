@@ -15,9 +15,17 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#11](https://github.com/nathapp-io/muxroost/issues/11) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## 0.5.2 release checks
+
+0.5.2 contains #13, #14 and #15. The Release workflow verifies both platform packages before publication.
+
+- **Passed** — The new screen detection cases for nax questions, Claude Code sub-agents and narrow terminals, which run in the Rust tests on both systems.
+- **Waived for this release** — On 1 January 2027 the maintainer accepted the open macOS update checks below as untested. They remain unverified and do not block 0.5.2.
+- **After publication** — Publish a small 0.5.3 and confirm the update from the published files on both systems.
+
 ## In-app update checks
 
-Not yet released. Checked on 1 January 2027 on Linux x86_64 (Ubuntu). The app runs below used a private Xvfb display with no window manager, a private D-Bus session and tmux server, and temporary home and data directories. Except where noted, they used local 9.0.0 and 9.0.1 builds of the final code and a local release served by a stand-in `curl`.
+Checked on 1 January 2027 on Linux x86_64 (Ubuntu). The app runs below used a private Xvfb display with no window manager, a private D-Bus session and tmux server, and temporary home and data directories. Except where noted, they used local 9.0.0 and 9.0.1 builds of the final code and a local release served by a stand-in `curl`.
 
 - **Passed, outside that display** — `scripts/verify.sh` (317 Rust tests, 5 ignored, plus hooks, tmux, formatting, Clippy and the release build), `scripts/package.sh` and `tests/package.sh` without `--desktop`, run from the checkout with no display.
 - **Passed, update** — On the default local host with a terminal tab open and a job in tmux, one window returned as 9.0.1 with the same launch file. The job kept its process, the tab returned as a placeholder and attached on click, the new process had no defunct children and no old client stayed attached. The backup reported 9.0.0, the launcher and icons were in place and no `.new` file was left.
@@ -27,12 +35,10 @@ Not yet released. Checked on 1 January 2027 on Linux x86_64 (Ubuntu). The app ru
 - **Passed, earlier build, refusal against the published release** — A build lowered to 0.5.0 downloaded the real 0.5.1 and showed **The new version cannot run on this computer**. The installed files were unchanged and the window opened by the trial run closed. Not repeated on the final code.
 - **Passed, earlier build, named tmux socket** — The warning said **Your tabs will not be restored**, no tab returned, the job kept its process and there were no defunct children. Not repeated on the final code. The wording for a mix of saved and unsaved tabs is covered by tests only.
 - **Not yet done on Linux** — A real tray panel (the indicator came from a stand-in watcher), a real notification service, a window manager, Wayland, focus after reopening, and **What's new** opening a browser.
-- **Passed, macOS CI** — On Apple silicon: 294 Rust tests (3 ignored), the universal build, and the installer's clean install, reinstall and signature checks.
+- **Passed, macOS CI** — On Intel, the merged code: 296 Rust tests (3 ignored), the universal build, and the installer's clean install, reinstall and signature checks. On Apple silicon the same checks passed (294 tests) before the backup was renamed and #15 was merged in.
 - **Passed, macOS update by hand** — On an Apple silicon Mac mini, a local 9.0.0 build updated to 9.0.1 and reopened, and macOS did not block it. No terminal tab was open.
-- **Open: several copies listed on macOS** — After that update three MuxRoost apps were listed, and which copies they were was never established. The backup in the data directory was one candidate, so it is now named `MuxRoost.backup` instead of `MuxRoost.app`. Confirm on a Mac that an update adds no second app.
+- **Open: several copies listed on macOS** — After that update three MuxRoost apps were listed, and which copies they were was never established. The backup in the data directory was one candidate, so it is now named `MuxRoost.backup` instead of `MuxRoost.app`. A test confirms that macOS does not treat it as an app. Confirm on a Mac that an update adds no second app.
 - **Not yet done on macOS** — Tmux and tab survival, a duplicated menu bar icon, whether notification or Terminal permissions are requested again, quitting during an install, the restore steps, and Gatekeeper with a release downloaded in a browser.
-
-Before release, run the macOS checks. The first version with the updater is installed by hand, so publish a small follow-up release soon and confirm the update from the published files on both systems.
 
 ## 0.5.1 release checks
 

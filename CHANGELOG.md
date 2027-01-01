@@ -1,6 +1,8 @@
 # MuxRoost changelog
 
-## Unreleased
+## 0.5.2
+
+Install this version by hand. Later versions can then be installed from Settings.
 
 - Update from Settings. MuxRoost checks GitHub for a newer release shortly after startup and daily, marks the Settings button with a dot, and installs the new version and reopens when you choose. The previous version is kept as a backup. Turn off **Check for updates automatically** to stop the requests. Updating needs `curl`. 0.5.1 and earlier must be updated by hand once.
 - Print the version with `muxroost --version`.

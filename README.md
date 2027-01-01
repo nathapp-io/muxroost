@@ -2,9 +2,9 @@
 
 Monitor local and remote tmux sessions from a Linux or macOS desktop. Preview one pane live, attach in a terminal tab or your usual terminal, and keep watching other work from a compact pinned window.
 
-**0.5.1** · [Stable release](https://github.com/nathapp-io/muxroost/releases/tag/v0.5.1) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
+**0.5.2** · [Stable release](https://github.com/nathapp-io/muxroost/releases/tag/v0.5.2) · [Changelog](CHANGELOG.md) · [Master plan](MASTER_PLAN.md) · [Tracker](https://github.com/nathapp-io/muxroost/issues/1) · [Builds](https://github.com/nathapp-io/muxroost/actions)
 
-## Install MuxRoost 0.5.1
+## Install MuxRoost 0.5.2
 
 Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/nathapp-io/muxroost/releases). Choose Linux x86_64 or macOS. For an unreleased build, download the artifact from a successful Desktop workflow and extract its ZIP. Open a terminal in the directory containing both files. On Ubuntu 24.04 x86_64 use the following commands.
 
@@ -33,7 +33,7 @@ macOS remembers the choice for that copy. See [Apple's instructions](https://sup
 
 ### Update MuxRoost
 
-Releases after 0.5.1 can update themselves. MuxRoost 0.5.1 and earlier have no updater, so install the next release by hand once, using the steps above.
+Releases after 0.5.1 can update themselves. MuxRoost 0.5.1 and earlier have no updater, so install this release by hand once, using the steps above.
 
 When **Settings** shows that a newer version is available, choose **Update and restart**, then **Restart and update**. A dot on the **Settings** button marks a waiting update. Open terminals detach and their tmux sessions keep running. With **Restore open tabs on startup** on, tabs for saved hosts and the default local host return as placeholders. Tabs for other hosts are not saved. Updating needs `curl`. The update button appears only in a copy that `install.sh` placed at `~/.local/bin/muxroost` or `~/Applications/MuxRoost.app`. Other copies show the notice and **What's new**.
 
@@ -55,7 +55,7 @@ test -d ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.backup &&
 
 ## Daily use
 
-These instructions cover version 0.5.1. See the [release checks](MASTER_PLAN.md) for platform coverage and limitations.
+These instructions cover version 0.5.2. See the [release checks](MASTER_PLAN.md) for platform coverage and limitations.
 
 1. Pick **SSH** or **Local**. Enter the host and optional username or choose a literal alias from the main SSH config. Verify the server fingerprint using OpenSSH in a terminal first. Background polling requires a login that works without prompts. Private keys and passwords stay with OpenSSH.
 2. Use **Socket and tmux path** for a named tmux server or custom executable. MuxRoost checks the normal PATH plus common system, Homebrew, Snap, Nix and user locations. If a session is missing, compare the account, socket and `command -v tmux` in your normal login.
