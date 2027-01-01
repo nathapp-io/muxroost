@@ -24,9 +24,23 @@ EOF
     echo "Installed $bindir/muxroost. Open MuxRoost from Applications."
     ;;
  Darwin)
-    mkdir -p "$HOME/Applications"
-    ditto MuxRoost.app "$HOME/Applications/MuxRoost.app"
-    echo "Installed $HOME/Applications/MuxRoost.app"
+    apps="$HOME/Applications"
+    app="$apps/MuxRoost.app"
+    new="$apps/.MuxRoost.app.new"
+    old="$apps/.MuxRoost.app.old"
+    mkdir -p "$apps"
+    # An interrupted install can leave the only good copy in $old.
+    if [ ! -e "$app" ] && [ -e "$old" ]; then mv "$old" "$app"; fi
+    rm -rf "$new" "$old"
+    ditto MuxRoost.app "$new"
+    codesign --verify --strict "$new"
+    if [ -e "$app" ]; then mv "$app" "$old"; fi
+    if ! mv "$new" "$app"; then
+        if [ -e "$old" ]; then mv "$old" "$app"; fi
+        exit 1
+    fi
+    rm -rf "$old"
+    echo "Installed $app"
     ;;
  *) exit 1 ;;
 esac

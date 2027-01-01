@@ -34,6 +34,10 @@ export HOME="$work/test home" XDG_DATA_HOME="$work/test data"
 mkdir -p "$HOME"
 for pass in clean reinstall; do
     echo "Testing $pass"
+    # A reinstall must replace the app, not merge into it.
+    if [ "$pass" = reinstall ] && [ "$(uname -s)" = Darwin ]; then
+        touch "$HOME/Applications/MuxRoost.app/Contents/Resources/stale"
+    fi
     "$pkg/install.sh"
     case "$(uname -s)" in
         Linux)
@@ -53,6 +57,9 @@ for pass in clean reinstall; do
         Darwin)
             app="$HOME/Applications/MuxRoost.app"
             binary="$app/Contents/MacOS/muxroost"
+            test ! -e "$app/Contents/Resources/stale"
+            test ! -e "$HOME/Applications/.MuxRoost.app.new"
+            test ! -e "$HOME/Applications/.MuxRoost.app.old"
             codesign --verify --strict "$app"
             codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
             plutil -lint "$app/Contents/Info.plist"
