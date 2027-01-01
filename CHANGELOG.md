@@ -4,6 +4,7 @@
 
 - Show nax sessions as waiting when nax asks a question, including while background shells are running.
 - Show Claude Code as working in the background while sub-agents run, with the newer sub-agent list. It appeared idle.
+- Show Claude Code as working in a narrow terminal that cuts off **esc to interrupt**. It appeared as background work while anything else was running.
 
 ## 0.5.1
 

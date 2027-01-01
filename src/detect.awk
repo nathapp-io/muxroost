@@ -72,6 +72,9 @@ END {
             if (dialog && i <= 6 && s ~ /^[^[:alnum:]]*1\. trust and continue/) waiting = 1
             if (i <= 5 && s ~ /^[[:space:]]*›|\? for shortcuts/) idle = 1
         } else if (agent == "claude") {
+            # A narrow footer cuts off "esc to interrupt". The progress line keeps
+            # its timer and starts at the edge, unlike quoted output.
+            if (s ~ /^(·|✢|✳|✶|✻|✽|\*) [^[:space:]].*… \((.+ · )?([0-9]+[hms] ?)+( ·|\))/) busy = 1
             claude_work(s, i == 1 ? "" : lines[(n-i+1) % 12])
             if (!busy && s ~ /do you want to (proceed|allow|make this edit)|enter to select.*esc to cancel|enter to confirm.*esc to cancel|esc to cancel.*tab to amend|yes, allow once/) waiting = 1
             # Only count progress rows below the switcher. Finished entries

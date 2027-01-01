@@ -62,6 +62,10 @@ fixture() {
         printf '/dev/pts/75|0|%%75|claude||321 $3 @4 %%75 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/76|0|%%76|claude||321 $3 @4 %%76 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/77|0|%%77|claude||321 $3 @4 %%77 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/78|0|%%78|claude||321 $3 @4 %%78 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/79|0|%%79|claude||321 $3 @4 %%79 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/80|0|%%80|claude||321 $3 @4 %%80 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/81|0|%%81|claude||321 $3 @4 %%81 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
@@ -134,6 +138,10 @@ fixture() {
         %75) printf '%s\n' '● main' '◯ Explore  private-text  12s · ↓ 500 tokens' '────────' '❯ ' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle)' ;;
         %76) printf '%s\n' '❯ ' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage' '  ● main' '  ◯ Explore  private-text' ;;
         %77) printf '%s\n' '❯ ' '────────' '  ⏵⏵ bypass permissions on · 2 background tasks · ↓ to manage' '  ● main' '  ◯ Explore  private-text  12s · ↓ 500 tokens' ;;
+        %78) printf '%s\n' '✢ Scampering… (1m 13s · ↓ 5.5k tokens)' '  ⎿  Tip: private-text' '────────' '❯ ' '────────' '  ⏵⏵ bypass permissions on · 2 background tasks · /tasks to se…' '  ● main' '  ◯ Explore  private-text  52s · ↓ 38.1k tokens' ;;
+        %79) printf '%s\n' '● The status line reads' '     ✽ Scampering… (17s · ↓ 1.8k tokens)' '✻ Baked for 22s · done 6:22 PM' '────────' '❯ ' '────────' '  ⏵⏵ bypass permissions on · 1 shell' ;;
+        %80) printf '%s\n' '✽ Scampering… (17s · ↓ 1.8k tokens · thought for 8s)' 'Do you want to proceed?' '❯ 1. Yes' ;;
+        %81) printf '%s\n' '✽ Scampering… (running private-text hooks… 1/2 · 33s · ↓ 4.0k tokens)' '────────' '❯ ' '────────' '  ⏵⏵ bypass permissions on · 1 shell · /tasks to se…' ;;
         %63) printf '\n\n' ;;
         %62) echo '[17:50:54] ⚠ coding-tool Edit error old_string not found' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
