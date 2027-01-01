@@ -397,6 +397,32 @@ fn backups_replace_and_restore_directories() {
 }
 
 #[test]
+fn a_mac_backup_is_not_named_like_an_app() {
+    let fixture = Fixture::new("mac-backup");
+    let (copy, places) = old_copy(&fixture, "macos");
+    let backup = backup_path(&copy, &places);
+    assert_eq!(backup, places.data.join("previous/MuxRoost.backup"));
+}
+
+// A second MuxRoost would otherwise turn up wherever macOS lists apps.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_does_not_see_the_backup_as_an_app() {
+    let fixture = Fixture::new("mac-backup-listed");
+    let (copy, places) = old_copy(&fixture, "macos");
+    let backup = backup_path(&copy, &places);
+    replace(&copy.path, &backup).unwrap();
+    let script = "ObjC.import('AppKit'); function run(paths) { return paths.map(
+        path => $.NSWorkspace.sharedWorkspace.isFilePackageAtPath(path)).join() }";
+    let output = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .args([&copy.path, &backup])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "true,false");
+}
+
+#[test]
 fn a_missing_program_or_app_is_restored() {
     for (os, script) in [
         ("linux", "rm \"$HOME/.local/bin/muxroost\"\nexit 1\n"),

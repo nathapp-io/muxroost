@@ -61,7 +61,7 @@ Any failure before step 5 leaves the installed copy untouched.
 2. Download that version's archive and `.sha256` file into a new private temporary directory.
 3. Verify the checksum and reject archive entries outside the expected top-level directory. Extract.
 4. Run the new executable with `--version` and require the expected version. This catches a build that cannot start on this system, such as one needing a newer glibc. `--version` is a new flag that prints and exits without opening a window.
-5. Keep one backup of the current executable or app in MuxRoost's data directory, replacing the previous backup.
+5. Keep one backup of the current executable or app in MuxRoost's data directory, replacing the previous backup. On macOS its name must not end in `.app`, or the system can list it as a second MuxRoost.
 6. Run the new package's `install.sh`, then compare the installed executable with the package. On failure, restore the backup and report the error. One window installs at a time: take a lock in the data directory and confirm again that the running copy has not been replaced, since the download can take minutes. If the restore fails too, a retry could overwrite the only good copy. The message, which names the backup, then stays for the session with no retry and no further checks, and is also written to stderr and sent as a desktop notification.
 7. Save preferences, close normally and reopen with the same arguments. Linux replaces the process after the window closes. macOS uses `open -n`. The old and new versions never run side by side. **(call)**
 

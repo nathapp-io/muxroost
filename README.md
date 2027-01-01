@@ -38,9 +38,9 @@ cp ~/.local/share/muxroost/previous/muxroost ~/.local/bin/muxroost
 On macOS remove the installed app first so that no newer files stay behind. This command does nothing if there is no backup.
 
 ```sh
-test -d ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.app &&
+test -d ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.backup &&
   rm -rf ~/Applications/MuxRoost.app &&
-  ditto ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.app ~/Applications/MuxRoost.app
+  ditto ~/Library/Application\ Support/MuxRoost/previous/MuxRoost.backup ~/Applications/MuxRoost.app
 ```
 
 ## Daily use

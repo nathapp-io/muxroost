@@ -131,7 +131,8 @@ pub(crate) fn install(
 
 pub(crate) fn backup_path(installed: &Installed, places: &Places) -> PathBuf {
     let name = if installed.app {
-        "MuxRoost.app"
+        // macOS lists anything ending in .app, so the backup would be a second MuxRoost.
+        "MuxRoost.backup"
     } else {
         "muxroost"
     };

@@ -29,7 +29,7 @@ Not yet released. Checked on 1 January 2027 on Linux x86_64 (Ubuntu). The app ru
 - **Not yet done on Linux** — A real tray panel (the indicator came from a stand-in watcher), a real notification service, a window manager, Wayland, focus after reopening, and **What's new** opening a browser.
 - **Passed, macOS CI** — On Apple silicon: 294 Rust tests (3 ignored), the universal build, and the installer's clean install, reinstall and signature checks.
 - **Passed, macOS update by hand** — On an Apple silicon Mac mini, a local 9.0.0 build updated to 9.0.1 and reopened, and macOS did not block it. No terminal tab was open.
-- **Open: several copies listed on macOS** — After that update three MuxRoost apps were listed. Find out whether the backup in the data directory is one of them.
+- **Open: several copies listed on macOS** — After that update three MuxRoost apps were listed, and which copies they were was never established. The backup in the data directory was one candidate, so it is now named `MuxRoost.backup` instead of `MuxRoost.app`. Confirm on a Mac that an update adds no second app.
 - **Not yet done on macOS** — Tmux and tab survival, a duplicated menu bar icon, whether notification or Terminal permissions are requested again, quitting during an install, the restore steps, and Gatekeeper with a release downloaded in a browser.
 
 Before release, run the macOS checks. The first version with the updater is installed by hand, so publish a small follow-up release soon and confirm the update from the published files on both systems.
