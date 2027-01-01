@@ -324,6 +324,70 @@ fn assert_shows(app: &mut App, shown: &[&str], hidden: &[&str]) {
 }
 
 #[test]
+fn the_restart_warning_promises_only_the_tabs_that_are_saved() {
+    const ALL: &str = "Your tabs will return after the restart.";
+    const SOME: &str = "Tabs on saved hosts and this computer's default connection will return after the restart. Other tabs will not.";
+    const NONE: &str = "Your tabs will not be restored.";
+    let local = |socket: Option<&str>| Host {
+        alias: ":local".into(),
+        socket: socket.map(Into::into),
+        ..host()
+    };
+    let other = Host {
+        alias: "other.invalid".into(),
+        ..host()
+    };
+    // Server 0 is a temporary host, 1 a saved one, 2 this computer's default
+    // connection and 3 a named socket on this computer.
+    let mut app = settings_app();
+    app.add(
+        Host {
+            alias: "saved.invalid".into(),
+            ..host()
+        },
+        true,
+    );
+    app.add(local(None), false);
+    app.add(local(Some("named")), false);
+    app.add(other, false);
+    app.updates.latest = Some(NEXT);
+    app.updates.phase = Phase::Confirm;
+    let tab = |server| Key::of(server, &pane(1, ""));
+    let mut warns = |open: &[usize], expected: &str| {
+        app.workspace.order = open.iter().copied().map(tab).collect();
+        let shown = painted(&mut app).replace('\n', " ");
+        for text in [ALL, SOME, NONE] {
+            assert_eq!(shown.contains(text), text == expected, "{open:?}: {shown}");
+        }
+    };
+    warns(&[], ALL);
+    warns(&[1, 2], ALL);
+    warns(&[1, 0], SOME);
+    warns(&[2, 3], SOME);
+    warns(&[0, 4], NONE);
+    warns(&[3], NONE);
+
+    // A restored tab that has not been opened yet is kept all the same.
+    let placeholder = SavedKey {
+        host: app.servers[1].host.clone(),
+        pid: 42,
+        started: 53,
+        session: 2,
+    };
+    app.prefs.tabs = vec![placeholder];
+    app.workspace.order = vec![tab(0)];
+    assert!(painted(&mut app).replace('\n', " ").contains(SOME));
+
+    app.prefs.restore_tabs = false;
+    for open in [vec![], vec![tab(1)], vec![tab(0), tab(1)]] {
+        app.workspace.order = open;
+        let shown = painted(&mut app).replace('\n', " ");
+        assert!(shown.contains(NONE), "{shown}");
+        assert!(!shown.contains(ALL) && !shown.contains(SOME), "{shown}");
+    }
+}
+
+#[test]
 fn settings_describe_each_update_state() {
     const CHECK: [&str; 2] = ["Check for updates automatically", "Check now"];
     const DETACH: &str = "Open terminals will detach. Their tmux sessions keep running.";

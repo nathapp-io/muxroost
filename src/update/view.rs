@@ -69,11 +69,7 @@ impl App {
 
     fn confirm_update(&mut self, ui: &mut Ui) {
         ui.label("Open terminals will detach. Their tmux sessions keep running.");
-        ui.label(if self.prefs.restore_tabs {
-            "Your tabs will return after the restart."
-        } else {
-            "Your tabs will not be restored."
-        });
+        ui.label(self.tabs_after_restart());
         ui.horizontal_wrapped(|ui| {
             if ui.add(primary("Restart and update")).clicked() {
                 self.updates.start(&self.runtime, ui.ctx());
@@ -82,6 +78,24 @@ impl App {
                 self.updates.phase = Phase::Idle;
             }
         });
+    }
+
+    // What the restart keeps, going by what `snapshot` is about to save.
+    fn tabs_after_restart(&self) -> &'static str {
+        const NONE: &str = "Your tabs will not be restored.";
+        if !self.prefs.restore_tabs {
+            return NONE;
+        }
+        let saved = self.snapshot().tabs;
+        let mut open = self.workspace.order.iter();
+        if open.all(|&key| saved.contains(&self.reference(key))) {
+            "Your tabs will return after the restart."
+        } else if saved.is_empty() {
+            NONE
+        } else {
+            "Tabs on saved hosts and this computer's default connection will return after \
+             the restart. Other tabs will not."
+        }
     }
 
     fn failed_update(&mut self, ui: &mut Ui, why: &str) {

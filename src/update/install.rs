@@ -16,6 +16,9 @@ use std::{
 // How long install.sh may take before it counts as failed.
 const INSTALL_LIMIT: Duration = Duration::from_secs(120);
 
+// How long a restart waits for this version's children to finish.
+const REAP_LIMIT: Duration = Duration::from_secs(2);
+
 // The directories an update reads and writes.
 #[derive(Clone)]
 pub(crate) struct Places {
@@ -51,6 +54,7 @@ pub(crate) fn restart(installed: &Installed, args: &[OsString]) -> Command {
 // Starts what `restart` built. On Linux this returns only on failure.
 pub(crate) fn launch(mut command: Command) -> io::Result<()> {
     if !cfg!(target_os = "macos") {
+        reap_children();
         return Err(command.exec());
     }
     // `open` exits once the app is on its way, and reports if it is not.
@@ -59,6 +63,24 @@ pub(crate) fn launch(mut command: Command) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!("open failed with {status}")))
+    }
+}
+
+// `exec` keeps the process, so a child not collected first stays defunct under the
+// new version. The Tokio runtime is gone by now, so nothing else is waiting on
+// children, except a closing terminal's thread, which ignores losing its client.
+// A child that lives on, such as a browser opener, does not hold up the restart.
+fn reap_children() {
+    let started = Instant::now();
+    while started.elapsed() < REAP_LIMIT {
+        // SAFETY: a null status pointer is allowed, and WNOHANG never blocks.
+        match unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } {
+            // Children are left, and all of them are still running.
+            0 => thread::sleep(Duration::from_millis(20)),
+            // None are left.
+            -1 => return,
+            _ => {}
+        }
     }
 }
 
@@ -321,11 +343,17 @@ mod tests {
     }
 
     const LAUNCH_HOME: &str = "MUXROOST_TEST_LAUNCH_HOME";
+    // Set to leave a child running that outlives the restart's patience.
+    const LAUNCH_SLOW: &str = "MUXROOST_TEST_LAUNCH_SLOW";
 
-    // Runs in a process of its own, which a successful launch replaces.
+    // Runs in a process of its own, which a successful launch replaces. Only here
+    // may `launch` wait on any child: in the shared test process it would take
+    // other tests' children.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "run by launching_replaces_the_process_on_linux"]
+    #[ignore = "run by the launching tests"]
+    // Leaving children unwaited is what this sets up.
+    #[allow(clippy::zombie_processes)]
     fn launch_helper() {
         let Some(home) = std::env::var_os(LAUNCH_HOME).map(PathBuf::from) else {
             return;
@@ -335,37 +363,103 @@ mod tests {
         let copy = installed(&exe, &home, "linux", "x86_64").unwrap();
         let file = OsString::from_vec(b"a host\xff.toml".to_vec());
         let args = absolute_args([file].into_iter(), Path::new("/work"));
+        // Dropped without waiting, as the app leaves its helpers.
+        let start = |program: &str, arg: &str| {
+            let mut command = Command::new(program);
+            command.arg(arg).stdout(Stdio::null()).spawn().unwrap();
+        };
+        if std::env::var_os(LAUNCH_SLOW).is_some() {
+            start("sleep", "60");
+        } else {
+            start("true", "");
+            thread::sleep(Duration::from_millis(200));
+            start("sleep", "0.5");
+        }
         let failed = launch(restart(&copy, &args));
         panic!("still running: {failed:?}");
     }
 
+    // Records its process ID, arguments and children, using only shell builtins
+    // so that it adds no child of its own.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn launching_replaces_the_process_on_linux() {
-        let fixture = Fixture::new("restart-exec");
+    const REPORT: &str = r#"#!/bin/sh
+{
+    echo $$
+    printf '%s\n' "$@"
+    for stat in /proc/[0-9]*/stat; do
+        read -r line 2>/dev/null < "$stat" || continue
+        pid=${line%% *}
+        set -- ${line##*) }
+        if [ "$2" = $$ ]; then echo "child $pid $1"; fi
+    done
+} > "$0.ran"
+"#;
+
+    // Replaces a helper process with `REPORT` and returns the helper's process ID,
+    // what was recorded and how long it all took.
+    #[cfg(target_os = "linux")]
+    fn launched(name: &str, slow: bool) -> (u32, Vec<u8>, Duration) {
+        let fixture = Fixture::new(name);
         let (copy, places) = old_copy(&fixture, "linux");
         let script = fixture.dir.join("script");
-        write(
-            &script,
-            "#!/bin/sh\n{ echo $$; printf '%s\\n' \"$@\"; } > \"$0.ran\"\n",
-        );
+        write(&script, REPORT);
         // Copied by another process: running a file this one may hold open can fail.
         let copied = Command::new("cp").arg(&script).arg(&copy.path).status();
         assert!(copied.unwrap().success());
 
         let (_, module) = module_path!().split_once("::").unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", &format!("{module}::launch_helper"), "--ignored"])
             .env(LAUNCH_HOME, &places.home)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::null());
+        if slow {
+            command.env(LAUNCH_SLOW, "1");
+        }
+        let started = Instant::now();
+        let mut child = command.spawn().unwrap();
         let process = child.id();
         assert!(child.wait().unwrap().success());
-        // The same process ID, so the new program took the old one's place.
+        let took = started.elapsed();
+        (
+            process,
+            fs::read(copy.path.with_extension("ran")).unwrap(),
+            took,
+        )
+    }
+
+    // The same process ID shows the new program took the old one's place.
+    #[cfg(target_os = "linux")]
+    fn expected(process: u32) -> Vec<u8> {
         let mut ran = format!("{process}\n").into_bytes();
         ran.extend_from_slice(b"/work/a host\xff.toml\n");
-        assert_eq!(fs::read(copy.path.with_extension("ran")).unwrap(), ran);
+        ran
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launching_replaces_the_process_and_leaves_no_child_behind() {
+        let (process, ran, _) = launched("restart-exec", false);
+        assert_eq!(
+            String::from_utf8_lossy(&ran),
+            String::from_utf8_lossy(&expected(process))
+        );
+        assert_eq!(ran, expected(process));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_long_lived_child_only_delays_the_restart() {
+        let (process, ran, took) = launched("restart-slow", true);
+        let left = ran.strip_prefix(&expected(process)[..]).unwrap();
+        let left = String::from_utf8_lossy(left);
+        let sleeper: libc::pid_t = left.split(' ').nth(1).unwrap().parse().unwrap();
+        // SAFETY: the sleeper started by the helper, which is still running.
+        unsafe { libc::kill(sleeper, libc::SIGKILL) };
+        assert_eq!(left.lines().count(), 1, "{left}");
+        assert!(!left.trim_end().ends_with('Z'), "{left}");
+        assert!(took >= Duration::from_secs(2), "{took:?}");
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     const OLD: &str = "#!/bin/sh\necho \"muxroost 1.0.0\"\n";
