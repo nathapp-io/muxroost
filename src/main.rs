@@ -16,6 +16,9 @@ mod sidebar;
 mod split;
 mod terminal;
 mod theme;
+// Remove the allow once the app uses the module.
+#[allow(dead_code)]
+mod update;
 mod workspace;
 
 use dashboard::Scope;
@@ -1203,10 +1206,13 @@ impl App {
 }
 
 fn main() -> eframe::Result<()> {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--desktop-bridge")
-    {
+    let first = std::env::args_os().nth(1);
+    // Answers without a display, so scripts can identify an installed binary.
+    if first.as_ref().is_some_and(|arg| arg == "--version") {
+        println!("muxroost {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if first.is_some_and(|arg| arg == "--desktop-bridge") {
         desktop::run_bridge();
         return Ok(());
     }

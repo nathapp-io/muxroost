@@ -9,6 +9,7 @@ trap 'exit 1' HUP INT TERM
 tar -xzf "dist/$name.tar.gz" -C "$work"
 pkg="$work/$name"
 cmp "${CARGO_TARGET_DIR:-target}/release/muxroost" "$pkg/muxroost"
+test "$("$pkg/muxroost" --version)" = "muxroost $(sh scripts/version.sh)"
 test -x "$pkg/install.sh"
 cmp example.toml "$pkg/example.toml"
 test ! -e "$pkg/muxroost.toml"
