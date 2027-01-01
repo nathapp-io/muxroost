@@ -216,7 +216,7 @@ fn remove(path: &Path) {
 mod tests {
     use super::*;
     use crate::update::{package::installed, tests::Fixture, Version};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     const VERSION: Version = Version(9, 0, 0);
     const OLD: &str = "#!/bin/sh\necho \"muxroost 1.0.0\"\n";
@@ -334,6 +334,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_installer_that_changed_nothing_leaves_the_copy_alone() {
+        use std::os::unix::fs::MetadataExt;
         let fixture = Fixture::new("early-exit");
         let (copy, places) = old_copy(&fixture, "linux");
         let package = fetched(&fixture, "early-exit").await;

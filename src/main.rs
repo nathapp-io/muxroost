@@ -32,6 +32,9 @@ use std::{
 };
 use terminal::Tab;
 
+// Also names the storage directory.
+const APP_NAME: &str = "MuxRoost";
+
 // A nonzero delay requests one egui frame and coalesces nearby replies.
 const REPLY_DELAY: Duration = Duration::from_millis(32);
 
@@ -274,6 +277,7 @@ struct App {
     tx: mpsc::Sender<Reply>,
     rx: mpsc::Receiver<Reply>,
     handoff_errors: (mpsc::Sender<()>, mpsc::Receiver<()>),
+    updates: update::Updater,
     watch: Option<Watch>,
     preview_key: Option<sessions::Key>,
     navigation: dashboard::Navigation,
@@ -328,8 +332,42 @@ impl App {
         let mut app = Self::empty(prefs, connect::aliases(), text);
         app.launch_terminal = config.terminal;
         app.startup(config.hosts);
+        app.prepare_updates();
         app.bridge = Some(desktop::Bridge::new(&app.runtime, cc.egui_ctx.clone()));
         app
+    }
+
+    // Without a home or a data directory there is no copy an update may replace.
+    fn prepare_updates(&mut self) {
+        self.updates.args = std::env::args_os().skip(1).collect();
+        let absolute = |name| {
+            std::env::var_os(name)
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let (Some(home), Some(data), Ok(exe)) = (
+            absolute("HOME"),
+            eframe::storage_dir(APP_NAME),
+            std::env::current_exe(),
+        ) else {
+            return;
+        };
+        let share = absolute("XDG_DATA_HOME");
+        let places = update::install::Places { home, share, data };
+        self.updates.find_installed(&exe, places);
+    }
+
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        self.updates.receive();
+        let (enabled, since_start) = (self.prefs.check_updates, self.updates.started.elapsed());
+        let now = SystemTime::now();
+        if self.updates.due(enabled, since_start, now) {
+            self.updates.check(&self.runtime, ctx);
+        }
+        // An idle app must wake to check.
+        if let Some(wait) = self.updates.wait(enabled, since_start, now) {
+            ctx.request_repaint_after(wait);
+        }
     }
 
     fn empty(prefs: Preferences, aliases: Vec<String>, text: String) -> Self {
@@ -347,6 +385,7 @@ impl App {
             tx,
             rx,
             handoff_errors: mpsc::channel(),
+            updates: Default::default(),
             watch: None,
             preview_key: None,
             navigation: Default::default(),
@@ -1147,6 +1186,8 @@ impl eframe::App for App {
         // Frame timing is absent until then, even on additional layout passes.
         self.restore_after_paint(ctx, frame.info().cpu_usage.is_some());
         self.sync(ctx);
+        // Not from render, so that view tests never reach the network.
+        self.update_tick(ctx);
         self.retry_focus(ctx);
         self.desktop_update(ctx);
         self.render(ctx);
@@ -1227,7 +1268,7 @@ fn main() -> eframe::Result<()> {
     let pending = std::rc::Rc::new(std::cell::Cell::new(None));
     let window_geometry = pending.clone();
     eframe::run_native(
-        "MuxRoost",
+        APP_NAME,
         eframe::NativeOptions {
             window_builder: cfg!(target_os = "linux").then(|| {
                 Box::new(move |viewport| startup_viewport(viewport, &window_geometry))
@@ -1300,6 +1341,23 @@ mod tests {
             port: None,
             tmux_path: None,
         })
+    }
+
+    #[test]
+    fn an_idle_app_checks_for_updates_when_due() {
+        let mut app = App::empty(Preferences::default(), vec![], String::new());
+        // Nothing here may reach the network.
+        app.updates.source.curl = "/missing/curl".into();
+        let ctx = egui::Context::default();
+        app.update_tick(&ctx);
+        assert_eq!(app.updates.phase, update::Phase::Idle);
+        app.updates.started -= Duration::from_secs(10);
+        app.prefs.check_updates = false;
+        app.update_tick(&ctx);
+        assert_eq!(app.updates.phase, update::Phase::Idle);
+        app.prefs.check_updates = true;
+        app.update_tick(&ctx);
+        assert_eq!(app.updates.phase, update::Phase::Checking);
     }
 
     #[test]

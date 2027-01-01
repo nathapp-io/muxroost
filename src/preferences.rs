@@ -83,6 +83,7 @@ pub struct Preferences {
     pub shortcuts: [char; 3],
     pub global_shortcuts: bool,
     pub tray: bool,
+    pub check_updates: bool,
     pub protect_new: bool,
     pub interval: u64,
     pub font_size: f32,
@@ -115,6 +116,7 @@ impl Default for Preferences {
             shortcuts: ['M', 'P', 'B'],
             global_shortcuts: false,
             tray: true,
+            check_updates: true,
             protect_new: false,
             interval: 3,
             font_size: 14.,
@@ -342,6 +344,12 @@ mod tests {
         assert_eq!(prefs.mini_opacity, 100);
         assert_eq!(prefs.shortcuts, Preferences::default().shortcuts);
         assert_eq!(prefs.notifications.cooldown, 300);
+    }
+
+    #[test]
+    fn existing_users_get_update_checks() {
+        let prefs: Preferences = toml::from_str("quiet = false").unwrap();
+        assert!(prefs.check_updates);
     }
 
     #[test]

@@ -31,6 +31,12 @@ case $url in
     rest=${url%/*}
     tag=${rest##*/}
     dir=${rest%/download/*}
+    # A test can hold a download open, to quit while it runs. exec, so that
+    # killing curl leaves nothing behind.
+    if [ -f "$dir/stall" ]; then
+        : > "$dir/stalled"
+        exec sleep 30
+    fi
     [ -f "$dir/$tag/$asset" ] || exit 22
     cp "$dir/$tag/$asset" "$out"
     ;;
