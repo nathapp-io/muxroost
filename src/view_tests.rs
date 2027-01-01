@@ -521,6 +521,51 @@ async fn opening_the_release_page_reports_failure() {
     assert!(!update::view::opened("/missing/opener", page).await);
 }
 
+// `main` keeps one end of the slot while the app fills the other.
+fn app_with_a_finished_update(name: &str, reopen: &update::Reopen) -> App {
+    let mut app = app(false);
+    app.share_reopen(reopen);
+    app.prefs.check_updates = false;
+    app.updates.installed = installed_copy(name);
+    app.updates.phase = Phase::Done;
+    app.update_tick(&egui::Context::default());
+    app
+}
+
+fn window_error() -> eframe::Result<()> {
+    Err(eframe::Error::AppCreation("no window".into()))
+}
+
+#[test]
+fn a_pending_restart_runs_even_after_a_window_error() {
+    for result in [Ok(()), window_error()] {
+        let reopen = update::Reopen::default();
+        drop(app_with_a_finished_update("restarts", &reopen));
+        let mut launched = vec![];
+        let ended = after_window(result, &reopen, |command| {
+            launched.push(command.get_program().to_owned());
+            Ok(())
+        });
+        assert!(ended.unwrap().is_ok());
+        assert_eq!(launched.len(), 1);
+        assert!(launched[0].to_string_lossy().ends_with("muxroost"));
+    }
+
+    // Without one, the window's own result stands.
+    let ended = after_window(window_error(), &Default::default(), |_| {
+        panic!("nothing to launch")
+    });
+    assert!(ended.unwrap().is_err());
+}
+
+#[test]
+fn a_restart_that_fails_is_handed_back_to_main() {
+    let reopen = update::Reopen::default();
+    drop(app_with_a_finished_update("stays-closed", &reopen));
+    let ended = after_window(Ok(()), &reopen, |_| Err(std::io::Error::other("refused")));
+    assert_eq!(ended.unwrap_err().to_string(), "refused");
+}
+
 #[test]
 fn a_release_page_that_cannot_open_is_reported_in_settings() {
     let mut app = settings_app();

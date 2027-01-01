@@ -36,6 +36,9 @@ const APP_NAME: &str = "MuxRoost";
 // A nonzero delay requests one egui frame and coalesces nearby replies.
 const REPLY_DELAY: Duration = Duration::from_millis(32);
 
+// A stuck notification service must not keep a closed app running.
+const NOTIFY_LIMIT: Duration = Duration::from_secs(5);
+
 // Presence snapshots the opt-in at dispatch. Keep it through disconnects
 // and failed inventories, even when the worker never returns a reply.
 struct ProtectedCreation {
@@ -335,6 +338,11 @@ impl App {
         app.prepare_updates();
         app.bridge = Some(desktop::Bridge::new(&app.runtime, cc.egui_ctx.clone()));
         app
+    }
+
+    // `main` keeps the other end, and launches what an update leaves there.
+    fn share_reopen(&mut self, reopen: &update::Reopen) {
+        self.updates.reopen = reopen.clone();
     }
 
     // Without a home or a data directory there is no copy an update may replace.
@@ -1311,33 +1319,41 @@ fn main() -> eframe::Result<()> {
             theme::install(&cc.egui_ctx);
             fonts::install(&cc.egui_ctx);
             let mut app = App::new(cc);
-            app.updates.reopen = app_reopen;
+            app.share_reopen(&app_reopen);
             // Closing in Mini preserves the previous dashboard geometry separately.
             app.prefs.expanded_on_launch = app.prefs.expanded_on_launch.or(pending.take());
             Ok(Box::new(app))
         }),
     );
     // eframe drops the app before returning, so nothing of this version is left running.
-    match reopen.take() {
-        Some(command) => open_new_version(result, command),
-        None => result,
+    match after_window(result, &reopen, update::install::launch) {
+        Ok(result) => result,
+        Err(why) => {
+            eprintln!("The update is installed, but MuxRoost could not reopen: {why}");
+            // It answers the user's own click, so quiet mode does not apply.
+            let notification = alerts::reopen_notification(cfg!(target_os = "macos"));
+            update::install::succeeds_within(notification, NOTIFY_LIMIT);
+            std::process::exit(1);
+        }
     }
 }
 
-// The update is already installed, so the new version starts even after an error.
-fn open_new_version(
+// Launches the new version if an update left one to launch. `Ok` is how `main` ends,
+// and `Err` is why the new version did not start.
+fn after_window(
     result: eframe::Result<()>,
-    command: std::process::Command,
-) -> eframe::Result<()> {
-    // Said first, because on Linux a successful start never comes back.
+    reopen: &update::Reopen,
+    launch: impl FnOnce(std::process::Command) -> std::io::Result<()>,
+) -> std::io::Result<eframe::Result<()>> {
+    let Some(command) = reopen.take() else {
+        return Ok(result);
+    };
+    // The update is installed, so it starts even after an error. That is said first,
+    // because on Linux a successful start never comes back.
     if let Err(why) = result {
         eprintln!("MuxRoost closed with an error: {why}");
     }
-    if let Err(why) = update::install::launch(command) {
-        eprintln!("The update is installed, but MuxRoost could not reopen: {why}");
-        std::process::exit(1);
-    }
-    Ok(())
+    launch(command).map(Ok)
 }
 
 #[cfg(test)]

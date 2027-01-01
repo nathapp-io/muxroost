@@ -113,17 +113,24 @@ fn run_installer(package: &Package, places: &Places, limit: Duration) -> bool {
     command
         .arg("install.sh")
         .current_dir(&package.dir)
-        .env("HOME", &places.home)
-        // Nothing reads the output, and a full pipe would stall the installer.
+        .env("HOME", &places.home);
+    match &places.share {
+        Some(share) => command.env("XDG_DATA_HOME", share),
+        None => command.env_remove("XDG_DATA_HOME"),
+    };
+    succeeds_within(command, limit)
+}
+
+// Runs a tool and reports whether it succeeded in time. One that is still running
+// at the limit is killed and reaped.
+pub(crate) fn succeeds_within(mut command: Command, limit: Duration) -> bool {
+    command
+        // Nothing reads the output, and a full pipe would stall the tool.
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         // Its own group, so that everything it starts can be stopped with it.
         .process_group(0);
-    match &places.share {
-        Some(share) => command.env("XDG_DATA_HOME", share),
-        None => command.env_remove("XDG_DATA_HOME"),
-    };
     let Ok(mut child) = command.spawn() else {
         return false;
     };
@@ -135,7 +142,7 @@ fn run_installer(package: &Package, places: &Places, limit: Duration) -> bool {
             _ => break,
         }
     }
-    // The whole group, so nothing keeps writing while the old version is restored.
+    // The whole group, so nothing keeps running, or writing, after this returns.
     // SAFETY: the child is not yet reaped, so its group ID cannot belong to anyone else.
     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     let _ = child.wait();
@@ -295,6 +302,22 @@ mod tests {
             open,
             &[new, path, passed[0], passed[1]],
         );
+    }
+
+    #[test]
+    fn a_stuck_tool_is_stopped_at_its_limit() {
+        let sh = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let limit = Duration::from_millis(200);
+        assert!(succeeds_within(sh("exit 0"), limit));
+        assert!(!succeeds_within(sh("exit 1"), limit));
+        assert!(!succeeds_within(Command::new("/missing/tool"), limit));
+        let started = Instant::now();
+        assert!(!succeeds_within(sh("sleep 30 & wait"), limit));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     const LAUNCH_HOME: &str = "MUXROOST_TEST_LAUNCH_HOME";

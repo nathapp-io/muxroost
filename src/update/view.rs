@@ -20,6 +20,7 @@ impl App {
                 &mut self.prefs.check_updates,
                 "Check for updates automatically",
             );
+            // A check must not replace the restart warning.
             let free = !self.updates.busy() && self.updates.phase != Phase::Confirm;
             if ui
                 .add_enabled(free, egui::Button::new("Check now"))

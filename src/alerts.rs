@@ -249,7 +249,26 @@ impl Alerts {
     }
 }
 
-#[cfg(target_os = "linux")]
+// Said when the installed update does not reopen. The window is gone by then, and
+// from a launcher nobody sees stderr.
+pub(crate) fn reopen_notification(macos: bool) -> std::process::Command {
+    const MESSAGE: &str = "The update is installed. Open MuxRoost again.";
+    if !macos {
+        return notification_command("muxroost", MESSAGE, false).into_std();
+    }
+    let mut command = std::process::Command::new("osascript");
+    command.args([
+        "-e",
+        "on run argv",
+        "-e",
+        r#"display notification (item 1 of argv) with title "MuxRoost""#,
+        "-e",
+        "end run",
+        MESSAGE,
+    ]);
+    command
+}
+
 fn notification_command(icon: &str, message: &str, actions: bool) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("notify-send");
     cmd.kill_on_drop(true).args([
@@ -428,6 +447,41 @@ mod tests {
             target: (9, 1, 1),
             session: "test".into(),
         })
+    }
+
+    #[test]
+    fn a_failed_reopen_is_announced_on_each_system() {
+        let built = |macos| {
+            let command = reopen_notification(macos);
+            let mut words = vec![command.get_program().to_owned()];
+            words.extend(command.get_args().map(std::ffi::OsStr::to_owned));
+            words
+        };
+        assert_eq!(
+            built(false),
+            [
+                "notify-send",
+                "--app-name=MuxRoost",
+                "--hint=string:desktop-entry:muxroost",
+                "--icon",
+                "muxroost",
+                "MuxRoost",
+                "The update is installed. Open MuxRoost again.",
+            ]
+        );
+        assert_eq!(
+            built(true),
+            [
+                "osascript",
+                "-e",
+                "on run argv",
+                "-e",
+                r#"display notification (item 1 of argv) with title "MuxRoost""#,
+                "-e",
+                "end run",
+                "The update is installed. Open MuxRoost again.",
+            ]
+        );
     }
 
     #[test]
