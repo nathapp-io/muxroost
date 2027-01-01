@@ -81,6 +81,34 @@ for pass in clean reinstall; do
     test -x "$binary"
     if [ "$(uname -s)" = Linux ]; then cmp "$pkg/muxroost" "$binary"; fi
 done
+# A write that stops part way, as on a full disk, must leave the old file whole.
+if [ "$(uname -s)" = Linux ]; then
+    REAL_INSTALL=$(command -v install)
+    export REAL_INSTALL
+    mkdir "$work/stubs-launcher" "$work/stubs-icon"
+    printf '#!/bin/sh\necho partial\nexit 1\n' > "$work/stubs-launcher/cat"
+    cat > "$work/stubs-icon/install" <<'EOF'
+#!/bin/sh
+for target; do :; done
+case $target in
+    *.svg*)
+        echo partial > "$target"
+        exit 1
+        ;;
+esac
+exec "$REAL_INSTALL" "$@"
+EOF
+    chmod +x "$work/stubs-launcher/cat" "$work/stubs-icon/install"
+    icon="$XDG_DATA_HOME/icons/hicolor/scalable/apps/muxroost.svg"
+    cp "$launcher" "$work/launcher.before"
+    for stubs in stubs-launcher stubs-icon; do
+        echo "Testing a failed write: $stubs"
+        if PATH="$work/$stubs:$PATH" "$pkg/install.sh"; then exit 1; fi
+        cmp "$work/launcher.before" "$launcher"
+        cmp assets/muxroost.svg "$icon"
+        test -z "$(find "$HOME" "$XDG_DATA_HOME" -name '*.new')"
+    done
+fi
 if [ "${1:-}" = --desktop ]; then
     # Use the same managed X11 desktop as the focus tests.
     openbox --sm-disable &

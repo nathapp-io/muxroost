@@ -6,12 +6,21 @@ case "$(uname -s)" in
     bindir="$HOME/.local/bin"
     shared="${XDG_DATA_HOME:-$HOME/.local/share}"
     mkdir -p "$bindir" "$shared/applications" "$shared/icons/hicolor/scalable/apps"
-    install -m755 muxroost "$bindir/muxroost.new"
-    mv -f "$bindir/muxroost.new" "$bindir/muxroost"
+    # Each file is written beside its place and renamed over it, so that a full
+    # disk cannot leave a partial one behind.
+    new=
+    trap 'if [ -n "$new" ]; then rm -f "$new"; fi' EXIT
+    trap 'exit 1' HUP INT TERM
+    new="$bindir/muxroost.new"
+    install -m755 muxroost "$new"
+    mv -f "$new" "$bindir/muxroost"
     for icon in muxroost.svg muxroost-busy.svg muxroost-attention.svg muxroost-agent-*.svg; do
-        install -m644 "$icon" "$shared/icons/hicolor/scalable/apps/$icon"
+        new="$shared/icons/hicolor/scalable/apps/$icon.new"
+        install -m644 "$icon" "$new"
+        mv -f "$new" "${new%.new}"
     done
-    cat > "$shared/applications/muxroost.desktop" <<EOF
+    new="$shared/applications/muxroost.desktop.new"
+    cat > "$new" <<EOF
 [Desktop Entry]
 Name=MuxRoost
 Comment=Monitor local and SSH tmux sessions
@@ -21,6 +30,7 @@ Icon=muxroost
 Terminal=false
 Categories=Development;Utility;
 EOF
+    mv -f "$new" "${new%.new}"
     echo "Installed $bindir/muxroost. Open MuxRoost from Applications."
     ;;
  Darwin)
