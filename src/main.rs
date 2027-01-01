@@ -364,9 +364,10 @@ impl App {
         if self.updates.due(enabled, since_start, now) {
             self.updates.check(&self.runtime, ctx);
         }
-        // An idle app must wake to check.
+        // An idle app must wake to check. The repaint clock can stop during
+        // sleep, so a long wait is taken an hour at a time.
         if let Some(wait) = self.updates.wait(enabled, since_start, now) {
-            ctx.request_repaint_after(wait);
+            ctx.request_repaint_after(wait.min(Duration::from_secs(60 * 60)));
         }
     }
 

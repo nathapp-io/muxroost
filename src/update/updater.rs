@@ -9,7 +9,9 @@ use super::{
 use eframe::egui;
 use std::{
     ffi::OsString,
-    fs, io,
+    fs,
+    future::Future,
+    io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -21,6 +23,8 @@ use tokio::runtime::Runtime;
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+
+const STOPPED: &str = "The update stopped unexpectedly";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
@@ -59,6 +63,9 @@ pub(crate) struct Updater {
     // When the last check finished, and whether it succeeded. Wall time,
     // because Instant can stop during sleep.
     checked: Option<(SystemTime, bool)>,
+    // The last failure was an install's. An automatic check must not replace
+    // it: it may be the only mention of where the backup is.
+    install_failed: bool,
     tx: mpsc::Sender<Message>,
     rx: mpsc::Receiver<Message>,
 }
@@ -76,6 +83,7 @@ impl Default for Updater {
             started: Instant::now(),
             exe: None,
             checked: None,
+            install_failed: false,
             tx,
             rx,
         }
@@ -102,8 +110,9 @@ impl Updater {
         since_start: Duration,
         now: SystemTime,
     ) -> Option<Duration> {
-        // A question on screen is not replaced under the user's pointer.
-        if !enabled || self.busy() || self.phase == Phase::Confirm {
+        // Neither a question on screen nor an install error is replaced unasked.
+        let unread = self.install_failed && matches!(self.phase, Phase::Failed(_));
+        if !enabled || self.busy() || self.phase == Phase::Confirm || unread {
             return None;
         }
         Some(match self.checked {
@@ -124,6 +133,7 @@ impl Updater {
         if self.busy() {
             return;
         }
+        self.install_failed = false;
         self.phase = Phase::Checking;
         let (source, tx, ctx) = (self.source.clone(), self.tx.clone(), ctx.clone());
         rt.spawn(async move {
@@ -140,18 +150,35 @@ impl Updater {
         let (version, installed, places) = match self.target() {
             Ok(target) => target,
             Err(why) => {
+                self.install_failed = true;
                 self.phase = Phase::Failed(why);
                 return;
             }
         };
+        let (tx, repaint) = (self.tx.clone(), ctx.clone());
+        let installing = move || {
+            let _ = tx.send(Message::Installing);
+            repaint.request_repaint();
+        };
+        let source = self.source.clone();
+        let install = update(source, version, installed, places, installing);
+        self.run_install(rt, ctx, install);
+    }
+
+    // Runs an install in its own task, so that even a panic in it is reported
+    // rather than leaving the updater busy for good.
+    fn run_install(
+        &mut self,
+        rt: &Runtime,
+        ctx: &egui::Context,
+        install: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) {
+        self.install_failed = false;
         self.phase = Phase::Downloading;
-        let (source, tx, ctx) = (self.source.clone(), self.tx.clone(), ctx.clone());
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let install = rt.spawn(install);
         rt.spawn(async move {
-            let installing = || {
-                let _ = tx.send(Message::Installing);
-                ctx.request_repaint();
-            };
-            let result = update(source, version, installed, places, installing).await;
+            let result = install.await.unwrap_or_else(|_| Err(STOPPED.into()));
             let _ = tx.send(Message::Finished(result));
             ctx.request_repaint();
         });
@@ -200,7 +227,10 @@ impl Updater {
                 }
                 Message::Installing => Phase::Installing,
                 Message::Finished(Ok(())) => Phase::Done,
-                Message::Finished(Err(why)) => Phase::Failed(why),
+                Message::Finished(Err(why)) => {
+                    self.install_failed = true;
+                    Phase::Failed(why)
+                }
             };
         }
     }
@@ -247,7 +277,7 @@ async fn update(
         result
     })
     .await
-    .map_err(|_| "The update stopped unexpectedly")?
+    .map_err(|_| STOPPED)?
 }
 
 #[cfg(test)]
@@ -342,6 +372,8 @@ mod tests {
         );
         assert_eq!(updater.latest, Some(NEXT));
         assert!(updater.checked.is_some_and(|(_, ok)| !ok));
+        // Unlike a failed install, this does not stop the hourly retry.
+        assert!(updater.due(true, HOUR, SystemTime::now() + HOUR));
     }
 
     #[test]
@@ -364,6 +396,8 @@ mod tests {
         let rt = Runtime::new().unwrap();
         let ctx = egui::Context::default();
         let mut updater = Updater::default();
+        // Nothing here may reach the network if the guard ever breaks.
+        updater.source.curl = "/missing/curl".into();
         for phase in [
             Phase::Checking,
             Phase::Downloading,
@@ -425,6 +459,52 @@ mod tests {
             "MuxRoost was replaced while running. Quit and reopen it.",
         );
         assert!(!fixture.dir.join("data").exists());
+    }
+
+    #[test]
+    fn a_refused_install_stays_until_the_user_acts() {
+        let rt = Runtime::new().unwrap();
+        let mut updater = Updater::default();
+        updater.source.curl = "/missing/curl".into();
+        let tomorrow = SystemTime::now() + 25 * HOUR;
+        updater.start(&rt, &egui::Context::default());
+        assert!(matches!(updater.phase, Phase::Failed(_)));
+        assert!(!updater.due(true, HOUR, tomorrow));
+        assert_eq!(updater.wait(true, HOUR, tomorrow), None);
+
+        // Moving on from the message resumes the schedule.
+        updater.phase = Phase::Idle;
+        assert!(updater.due(true, HOUR, tomorrow));
+    }
+
+    #[test]
+    fn a_download_that_panics_is_reported() {
+        let rt = Runtime::new().unwrap();
+        let mut updater = Updater::default();
+        updater.run_install(&rt, &egui::Context::default(), async {
+            panic!("a panic this test expects")
+        });
+        assert_eq!(updater.phase, Phase::Downloading);
+        settle(&mut updater);
+        let stopped = Phase::Failed("The update stopped unexpectedly".into());
+        assert_eq!(updater.phase, stopped);
+    }
+
+    // The repaint clock can stop during sleep, so a day is never waited in one go.
+    #[test]
+    fn the_app_wakes_at_least_hourly_for_a_check() {
+        let mut app = crate::App::empty(Default::default(), vec![], String::new());
+        app.updates.checked = Some((SystemTime::now(), true));
+        let ctx = egui::Context::default();
+        let (delays, requested) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| delays.send(info.delay).unwrap());
+        app.update_tick(&ctx);
+        let delay = requested.try_recv().unwrap();
+        // egui takes one predicted frame off the request.
+        assert!(
+            delay <= HOUR && delay > HOUR - Duration::from_secs(1),
+            "{delay:?}"
+        );
     }
 
     // These run a fake Linux release.
@@ -493,6 +573,35 @@ mod tests {
                 assert_eq!(updater.phase, Phase::Failed(why.into()), "{kind}");
                 assert_eq!(work_dirs(&fixture.dir.join("data")), 0, "{kind}");
             }
+        }
+
+        #[test]
+        fn an_install_error_outlasts_an_overdue_check() {
+            let fixture = Fixture::new("state-unread");
+            release(&fixture, "early-exit");
+            let mut app = crate::App::empty(Default::default(), vec![], String::new());
+            app.updates = ready(&fixture);
+            let ctx = egui::Context::default();
+            app.updates.start(&app.runtime, &ctx);
+            // Falls due while the install runs.
+            app.updates.checked = Some((SystemTime::now() - 25 * HOUR, true));
+
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while matches!(app.updates.phase, Phase::Downloading | Phase::Installing) {
+                assert!(Instant::now() < deadline, "stuck");
+                thread::sleep(Duration::from_millis(5));
+                app.update_tick(&ctx);
+            }
+            let why = "The update could not be installed. Your current version is unchanged.";
+            app.update_tick(&ctx);
+            assert_eq!(app.updates.phase, Phase::Failed(why.into()));
+
+            app.updates.check(&app.runtime, &ctx);
+            assert_eq!(app.updates.phase, Phase::Checking);
+            settle(&mut app.updates);
+            assert_eq!(app.updates.phase, Phase::Idle);
+            let tomorrow = SystemTime::now() + 25 * HOUR;
+            assert!(app.updates.due(true, HOUR, tomorrow));
         }
 
         #[test]
