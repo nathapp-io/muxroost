@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Show nax sessions as waiting when nax asks a question, including while background shells are running.
+- Show Claude Code as working in the background while sub-agents run, with the newer sub-agent list. It appeared idle.
 
 ## 0.5.1
 

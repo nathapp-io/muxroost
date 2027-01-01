@@ -57,6 +57,11 @@ fixture() {
         printf '/dev/pts/70|0|%%70|nax||321 $3 @4 %%70 10 20 0\t\tnax\tdev|test\n'
         printf '/dev/pts/71|0|%%71|nax||321 $3 @4 %%71 10 20 0\t\tnax\tdev|test\n'
         printf '/dev/pts/72|0|%%72|nax||321 $3 @4 %%72 10 20 0\t\tnax\tdev|test\n'
+        printf '/dev/pts/73|0|%%73|claude||321 $3 @4 %%73 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/74|0|%%74|claude|idle:claude-321|321 $3 @4 %%74 10 20 0\tidle:claude-321\tclaude\tdev|test\n'
+        printf '/dev/pts/75|0|%%75|claude||321 $3 @4 %%75 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/76|0|%%76|claude||321 $3 @4 %%76 10 20 0\t\tclaude\tdev|test\n'
+        printf '/dev/pts/77|0|%%77|claude||321 $3 @4 %%77 10 20 0\t\tclaude\tdev|test\n'
         printf '/dev/pts/1|0|%%1|codex||321 $9 @1 %%1 10 20 0\t\tcodex\tdev|test\n'
         return
     fi
@@ -124,6 +129,11 @@ fixture() {
         %70) printf '%s\n' 'nax asks' 'private-text' '────────' '❯ private-text' '────────' '⏵⏵ full · esc again to close and stop      1 shell' ;;
         %71) printf '%s\n' 'nax asks' '❯ [x] 1. private-text' 'space toggles · enter continues · esc declines' '────────' '⏵⏵ full · esc to close' ;;
         %72) printf '%s\n' 'enter chooses · 1-3 picks · esc declines' '✢ Writing… (2s · esc to interrupt)' '⏵⏵ full · esc to interrupt      1 shell' ;;
+        %73) printf '%s\n' '────────' '❯ private-text' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage' '  ● main' '  ○ general-purpose  Review private-text (spec + quality) 24s · ↓ 63.6k tokens' ;;
+        %74) printf '%s\n' '❯ ' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage' '  ● main' '  ◯ general-purpose  private-text      1m 18s · ↓ 38.1k tokens' '  ◯ Explore  private-text       0s · ↑ 38.0k tokens' ;;
+        %75) printf '%s\n' '● main' '◯ Explore  private-text  12s · ↓ 500 tokens' '────────' '❯ ' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle)' ;;
+        %76) printf '%s\n' '❯ ' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage' '  ● main' '  ◯ Explore  private-text' ;;
+        %77) printf '%s\n' '❯ ' '────────' '  ⏵⏵ bypass permissions on · 2 background tasks · ↓ to manage' '  ● main' '  ◯ Explore  private-text  12s · ↓ 500 tokens' ;;
         %63) printf '\n\n' ;;
         %62) echo '[17:50:54] ⚠ coding-tool Edit error old_string not found' ;;
         *) echo 'esc to interrupt'; echo unexpected-capture >&3 ;;
