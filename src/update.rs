@@ -8,7 +8,7 @@ pub(crate) mod view;
 pub(crate) use updater::Phase;
 pub(crate) use updater::Updater;
 
-use std::{fmt, io::ErrorKind, path::PathBuf, process::Stdio};
+use std::{cell::RefCell, fmt, io::ErrorKind, path::PathBuf, process::Stdio, rc::Rc};
 use tokio::process::Command;
 
 // Deliberately not configurable: whoever picks this address picks what we install.
@@ -16,6 +16,10 @@ const RELEASES: &str = "https://github.com/nathapp-io/muxroost/releases";
 
 // The largest release file we accept: 100 MiB.
 const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
+
+// The command that opens the new version. The app leaves it here for `main` to run
+// once the window has closed and everything the app owns has been dropped.
+pub(crate) type Reopen = Rc<RefCell<Option<std::process::Command>>>;
 
 // Field order makes the derived ordering compare major, minor, then patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

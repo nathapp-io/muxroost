@@ -1,8 +1,10 @@
-// Backing up the installed copy, running the package's installer and undoing a failure.
-// Whatever fails here, a version that works must stay installed.
+// Backing up the installed copy, running the package's installer and undoing a failure,
+// then reopening the new version. Whatever fails here, a version that works must stay
+// installed.
 
 use super::package::{executable_in, Installed, Package};
 use std::{
+    ffi::OsString,
     fs, io,
     os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -22,6 +24,42 @@ pub(crate) struct Places {
     pub share: Option<PathBuf>,
     // The app's own storage, which holds the backup.
     pub data: PathBuf,
+}
+
+// The new version starts in whatever directory this one ends in.
+pub(crate) fn absolute_args(args: impl Iterator<Item = OsString>, cwd: &Path) -> Vec<OsString> {
+    // Joining an absolute path gives that path.
+    args.map(|arg| cwd.join(arg).into_os_string()).collect()
+}
+
+// The command that opens the installed copy the way this one was opened.
+pub(crate) fn restart(installed: &Installed, args: &[OsString]) -> Command {
+    if !installed.app {
+        let mut command = Command::new(&installed.path);
+        command.args(args);
+        return command;
+    }
+    // Without -n, `open` would only focus a copy that is still closing.
+    let mut command = Command::new("open");
+    command.arg("-n").arg(&installed.path);
+    if !args.is_empty() {
+        command.arg("--args").args(args);
+    }
+    command
+}
+
+// Starts what `restart` built. On Linux this returns only on failure.
+pub(crate) fn launch(mut command: Command) -> io::Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(command.exec());
+    }
+    // `open` exits once the app is on its way, and reports if it is not.
+    let status = command.status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("open failed with {status}")))
+    }
 }
 
 // Blocks until done, so call it on a blocking thread.
@@ -216,9 +254,97 @@ fn remove(path: &Path) {
 mod tests {
     use super::*;
     use crate::update::{package::installed, tests::Fixture, Version};
-    use std::os::unix::fs::PermissionsExt;
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStringExt, fs::PermissionsExt},
+    };
 
     const VERSION: Version = Version(9, 0, 0);
+
+    #[test]
+    fn launch_files_survive_a_restart() {
+        let made = |arg: OsString| absolute_args([arg].into_iter(), Path::new("/work"));
+        assert_eq!(made("hosts.toml".into()), ["/work/hosts.toml"]);
+        assert_eq!(made("/etc/hosts.toml".into()), ["/etc/hosts.toml"]);
+        // A file name need not be UTF-8.
+        let name = OsString::from_vec(b"host\xff.toml".to_vec());
+        let whole = OsString::from_vec(b"/work/host\xff.toml".to_vec());
+        assert_eq!(made(name), [whole]);
+    }
+
+    #[test]
+    fn each_system_reopens_its_installed_copy() {
+        let file = [OsString::from("/work/hosts.toml")];
+        let check = |command: Command, program: &OsStr, args: &[&OsStr]| {
+            assert_eq!(command.get_program(), program);
+            assert_eq!(command.get_args().collect::<Vec<_>>(), args);
+        };
+
+        let fixture = Fixture::new("restart-linux");
+        let (copy, _) = old_copy(&fixture, "linux");
+        let path = copy.path.as_os_str();
+        check(restart(&copy, &file), path, &["/work/hosts.toml".as_ref()]);
+
+        let fixture = Fixture::new("restart-mac");
+        let (copy, _) = old_copy(&fixture, "macos");
+        let (open, new, path) = ("open".as_ref(), "-n".as_ref(), copy.path.as_os_str());
+        check(restart(&copy, &[]), open, &[new, path]);
+        let passed = ["--args".as_ref(), "/work/hosts.toml".as_ref()];
+        check(
+            restart(&copy, &file),
+            open,
+            &[new, path, passed[0], passed[1]],
+        );
+    }
+
+    const LAUNCH_HOME: &str = "MUXROOST_TEST_LAUNCH_HOME";
+
+    // Runs in a process of its own, which a successful launch replaces.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by launching_replaces_the_process_on_linux"]
+    fn launch_helper() {
+        let Some(home) = std::env::var_os(LAUNCH_HOME).map(PathBuf::from) else {
+            return;
+        };
+        assert!(launch(Command::new(home.join("missing"))).is_err());
+        let exe = home.join(".local/bin/muxroost");
+        let copy = installed(&exe, &home, "linux", "x86_64").unwrap();
+        let file = OsString::from_vec(b"a host\xff.toml".to_vec());
+        let args = absolute_args([file].into_iter(), Path::new("/work"));
+        let failed = launch(restart(&copy, &args));
+        panic!("still running: {failed:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launching_replaces_the_process_on_linux() {
+        let fixture = Fixture::new("restart-exec");
+        let (copy, places) = old_copy(&fixture, "linux");
+        let script = fixture.dir.join("script");
+        write(
+            &script,
+            "#!/bin/sh\n{ echo $$; printf '%s\\n' \"$@\"; } > \"$0.ran\"\n",
+        );
+        // Copied by another process: running a file this one may hold open can fail.
+        let copied = Command::new("cp").arg(&script).arg(&copy.path).status();
+        assert!(copied.unwrap().success());
+
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::launch_helper"), "--ignored"])
+            .env(LAUNCH_HOME, &places.home)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let process = child.id();
+        assert!(child.wait().unwrap().success());
+        // The same process ID, so the new program took the old one's place.
+        let mut ran = format!("{process}\n").into_bytes();
+        ran.extend_from_slice(b"/work/a host\xff.toml\n");
+        assert_eq!(fs::read(copy.path.with_extension("ran")).unwrap(), ran);
+    }
+
     const OLD: &str = "#!/bin/sh\necho \"muxroost 1.0.0\"\n";
     const RESTORED: &str = "The update could not be installed. Your previous version was restored.";
     const UNCHANGED: &str = "The update could not be installed. Your current version is unchanged.";

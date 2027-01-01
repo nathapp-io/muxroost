@@ -4,7 +4,7 @@ use super::{
     install::{self, Places},
     newer,
     package::{self, Installed},
-    Source, Version,
+    Reopen, Source, Version,
 };
 use eframe::egui;
 use std::{
@@ -57,6 +57,8 @@ pub(crate) struct Updater {
     pub source: Source,
     // The arguments this copy was launched with, to reopen it the same way.
     pub args: Vec<OsString>,
+    // Filled once an install is done, and shared with `main`.
+    pub reopen: Reopen,
     pub started: Instant,
     // Stands in for the running executable. Only tests set it.
     exe: Option<PathBuf>,
@@ -80,6 +82,7 @@ impl Default for Updater {
             places: None,
             source: Source::default(),
             args: vec![],
+            reopen: Default::default(),
             started: Instant::now(),
             exe: None,
             checked: None,
@@ -203,6 +206,19 @@ impl Updater {
         let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
         self.installed = package::installed(exe, &places.home, os, arch);
         self.places = Some(places);
+    }
+
+    // True once, when an install is done and the window should close for the new version.
+    pub(crate) fn schedule_restart(&mut self) -> bool {
+        if self.phase != Phase::Done || self.reopen.borrow().is_some() {
+            return false;
+        }
+        let Some(installed) = &self.installed else {
+            return false;
+        };
+        let command = install::restart(installed, &self.args);
+        *self.reopen.borrow_mut() = Some(command);
+        true
     }
 
     // Takes in whatever background work has reported.
@@ -505,6 +521,37 @@ mod tests {
             delay <= HOUR && delay > HOUR - Duration::from_secs(1),
             "{delay:?}"
         );
+    }
+
+    #[test]
+    fn a_finished_update_closes_the_window_once() {
+        use egui::{ViewportCommand, ViewportId};
+        let fixture = Fixture::new("state-restart");
+        let mut app = crate::App::empty(Default::default(), vec![], String::new());
+        app.prefs.check_updates = false;
+        app.updates = ready(&fixture);
+        app.updates.args = vec!["/work/hosts.toml".into()];
+        let reopen = app.updates.reopen.clone();
+        let ctx = egui::Context::default();
+        let closes = |app: &mut crate::App| {
+            let output = ctx.run(Default::default(), |ctx| app.update_tick(ctx));
+            let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+            let close = |command: &&ViewportCommand| **command == ViewportCommand::Close;
+            commands.iter().filter(close).count()
+        };
+        assert_eq!(closes(&mut app), 0);
+
+        // Without knowing what was installed there is nothing to reopen.
+        app.updates.phase = Phase::Done;
+        let installed = app.updates.installed.take();
+        assert_eq!(closes(&mut app), 0);
+        assert!(reopen.borrow().is_none());
+
+        app.updates.installed = installed;
+        assert_eq!(closes(&mut app), 1);
+        assert_eq!(closes(&mut app), 0);
+        let command = reopen.take().unwrap();
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["/work/hosts.toml"]);
     }
 
     // These run a fake Linux release.
