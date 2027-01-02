@@ -2,7 +2,7 @@ use crate::{remote::Host, sessions::Key};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct SavedKey {
     pub host: Host,
     pub pid: u64,

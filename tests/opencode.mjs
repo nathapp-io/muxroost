@@ -96,6 +96,12 @@ with open(os.path.join(os.environ['HOME'], 'events'), 'a') as f:
       await new Promise(resolve=>setTimeout(resolve, 20));
     assert.deepEqual(history().slice(start), ['waiting', 'clear']);
   }
+  const fresh = await MuxRoost();
+  const offset = history().length;
+  for (const type of ['session.deleted', 'session.execution.started', 'session.execution.succeeded']) {
+    await fresh.event({event: {type, properties: {sessionID: 'new'}}});
+  }
+  assert.deepEqual(history().slice(offset), ['working', 'idle']);
 } finally {
   rmSync(home, {recursive:true,force:true});
 }

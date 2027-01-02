@@ -550,6 +550,12 @@ impl Screen {
         );
     }
 
+    /// Returns the inclusive, zero-based scrolling margins of the active grid.
+    #[must_use]
+    pub fn scroll_region(&self) -> (u16, u16) {
+        self.grid().scroll_region()
+    }
+
     /// Returns the current cursor position of the terminal.
     ///
     /// The return value will be (row, col).

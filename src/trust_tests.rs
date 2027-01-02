@@ -598,3 +598,114 @@ fn typing_never_reaches_the_shell_while_a_menu_is_open() {
         assert!(sent.try_recv().is_err(), "{label}");
     }
 }
+
+#[test]
+fn verbose_ssh_missing_executable_preserves_tabs() {
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    let key = Key::of(0, &pane(1, ""));
+    app.workspace.open(key);
+    app.prefs.tabs.push(app.reference(key));
+    let status = connect::failure(
+        "debug1: Connecting to fixture port 22.\nbash: /opt/bin/tmux: No such file or directory",
+        Some(127),
+    );
+    reply(&mut app, Err(status));
+    assert_eq!(app.workspace.order, [key]);
+    assert!(app.prefs.tabs == [app.reference(key)]);
+    assert_eq!(status, "Remote tmux not found");
+    assert_ne!(
+        connect::failure("Connecting to fixture\nNo such file", Some(1)),
+        "No server"
+    );
+}
+
+#[test]
+fn temporary_path_preserves_marks_across_identity_changes() {
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    app.servers[0].muted.insert(1);
+    app.servers[0].favorites.insert(2);
+    assert!(app.add(
+        Host {
+            tmux_path: Some("/opt/bin/tmux".into()),
+            ..host()
+        },
+        false
+    ));
+    reply(&mut app, Ok(sample()));
+    assert!(app.servers[0].muted.contains(&1));
+    let mut other = sample();
+    for p in &mut other {
+        p.started += 1;
+    }
+    reply(&mut app, Ok(other));
+    assert!(app.servers[0].muted.is_empty() && app.servers[0].favorites.is_empty());
+    let mut restored = App::empty(app.snapshot(), vec![], String::new());
+    restored.startup(vec![]);
+    restored.add(host(), false);
+    reply(&mut restored, Ok(sample()));
+    assert!(restored.servers[0].muted.contains(&1));
+    assert!(restored.servers[0].favorites.contains(&2));
+}
+
+#[test]
+fn releasing_close_after_prune_keeps_the_next_tab() {
+    use egui::{Event, Pos2};
+    let ctx = egui::Context::default();
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    let [a, b] = [1, 2].map(|n| Key::of(0, &pane(n, "")));
+    for key in [a, b] {
+        let mut tab = Tab::test_client(ctx.clone());
+        tab.name = format!("fixture-{}", key.session);
+        app.tabs.insert(key, tab);
+        app.workspace.open(key);
+    }
+    app.workspace.open(a);
+    let frame = |app: &mut App, events| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(1100., 720.),
+            )),
+            events,
+            ..Default::default()
+        };
+        app.navigation_input(&ctx, &mut raw);
+        ctx.run(raw, |ctx| app.render(ctx))
+    };
+    let close = |app: &mut App| {
+        frame(app, vec![])
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::Shape::LineSegment {
+                    points: [from, to], ..
+                } if to - from == egui::vec2(7., 7.) => Some(from.lerp(to, 0.5)),
+                _ => None,
+            })
+            .expect("tab close icon")
+    };
+    let button = |pos, pressed| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+    frame(&mut app, vec![]);
+    let pos = close(&mut app);
+    frame(&mut app, button(pos, true));
+    reply(&mut app, Ok(vec![pane(2, "")]));
+    frame(&mut app, button(pos, false));
+    assert_eq!(app.workspace.order, [b]);
+    let pos = close(&mut app);
+    frame(&mut app, button(pos, true));
+    frame(&mut app, button(pos, false));
+    assert!(app.tabs.is_empty());
+}

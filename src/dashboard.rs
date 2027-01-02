@@ -238,9 +238,12 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str) -> boo
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
-fn toggle(set: &mut HashSet<u64>, id: u64) {
-    if !set.remove(&id) {
-        set.insert(id);
+fn toggle_mark(set: &mut HashSet<u64>, saved: &mut Vec<SavedKey>, host: &Host, key: Key) {
+    if set.remove(&key.session) {
+        // A temporary executable may have restored a saved profile's mark.
+        saved.retain(|r| !host.same_destination(&r.host) || r.key(key.host) != key);
+    } else {
+        set.insert(key.session);
     }
 }
 pub(crate) fn age(ctx: &egui::Context, time: Instant) -> String {
@@ -354,8 +357,11 @@ pub(crate) struct TerminalLayout {
     stacked: bool,
 }
 
-fn tab_close(ui: &mut Ui, label: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(21., 21.), egui::Sense::click());
+fn tab_close(ui: &mut Ui, target: impl std::hash::Hash, label: &str) -> egui::Response {
+    // A poll may remove a tab between pointer press and release.
+    let id = ui.make_persistent_id(("tab-close", target));
+    let (_, rect) = ui.allocate_space(vec2(21., 21.));
+    let response = ui.interact(rect, id, egui::Sense::click());
     let response = response
         .on_hover_text(label)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1051,7 +1057,7 @@ impl App {
                                             connect = Some(saved.host.clone());
                                         }
                                     }
-                                    if tab_close(ui, &format!("Dismiss {name}")).clicked() {
+                                    if tab_close(ui, saved, &format!("Dismiss {name}")).clicked() {
                                         dismiss = Some(saved.clone());
                                     }
                                     continue;
@@ -1073,7 +1079,7 @@ impl App {
                                 select = Some(key);
                             }
                             let label = format!("Detach {host} / {}", tab.name);
-                            let close = tab_close(ui, &label);
+                            let close = tab_close(ui, key, &label);
                             if reveal && self.workspace.focus == Some(key) {
                                 ui.scroll_to_rect(dot.union(close.rect), None);
                             }
@@ -1149,7 +1155,7 @@ impl App {
                 }
                 let muted = s.muted.contains(&key.session);
                 if ui.button(if muted { "Unmute" } else { "Mute" }).clicked() {
-                    toggle(&mut s.muted, key.session);
+                    toggle_mark(&mut s.muted, &mut self.prefs.mutes, &s.host, key);
                     ui.close_menu();
                 }
                 if ui.button("Copy attach").clicked() {
@@ -1389,7 +1395,8 @@ impl App {
                                 )
                             });
                             if star.clicked() {
-                                toggle(&mut self.servers[key.host].favorites, key.session);
+                                let s = &mut self.servers[key.host];
+                                toggle_mark(&mut s.favorites, &mut self.prefs.pins, &s.host, key);
                             }
                             self.session_actions(ui, key);
                         })
@@ -2980,6 +2987,30 @@ mod tests {
             assert!(restart.kill_target(Some(Key::of(0, &new))).is_none());
             assert!(restart.snapshot().locks[0].host == host);
         }
+    }
+
+    #[test]
+    fn explicit_unpin_and_unmute_clear_override_records() {
+        use crate::trust_tests::{app, host, pane, reply, sample};
+        let mut app = app(true);
+        reply(&mut app, Ok(sample()));
+        app.servers[0].muted.insert(1);
+        app.servers[0].favorites.insert(1);
+        let key = Key::of(0, &pane(1, ""));
+        assert!(app.add(
+            Host {
+                tmux_path: Some("/opt/bin/tmux".into()),
+                ..host()
+            },
+            false
+        ));
+        reply(&mut app, Ok(sample()));
+        let s = &mut app.servers[0];
+        toggle_mark(&mut s.favorites, &mut app.prefs.pins, &s.host, key);
+        toggle_mark(&mut s.muted, &mut app.prefs.mutes, &s.host, key);
+        reply(&mut app, Ok(sample()));
+        let saved = app.snapshot();
+        assert!(saved.pins.is_empty() && saved.mutes.is_empty());
     }
 
     #[test]

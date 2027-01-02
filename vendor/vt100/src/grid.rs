@@ -553,6 +553,10 @@ impl Grid {
         self.shift_down(self.scroll_top, count);
     }
 
+    pub fn scroll_region(&self) -> (u16, u16) {
+        (self.scroll_top, self.scroll_bottom)
+    }
+
     pub fn set_scroll_region(&mut self, top: u16, bottom: u16) {
         let bottom = bottom.min(self.size().rows - 1);
         if top < bottom {

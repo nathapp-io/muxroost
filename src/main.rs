@@ -925,7 +925,6 @@ impl App {
                             }
                             if live.contains(&r.key(slot)) {
                                 marks.insert(r.session);
-                                return false;
                             }
                             // A temporary override may reach another server.
                             // It cannot invalidate the saved profile's marks.

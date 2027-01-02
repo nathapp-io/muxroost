@@ -70,7 +70,8 @@ function createAdapter(streaming) {
         session.state = 'working';
         break;
       case 'session.deleted':
-        if (previous) totals[previous]--;
+        if (!previous) return false;
+        totals[previous]--;
         sessions.delete(id);
         return true;
       case 'permission.asked':
