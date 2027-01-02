@@ -161,6 +161,38 @@ fn preview_freezes_while_stale_and_resumes_after_recovery() {
 }
 
 #[test]
+fn restart_prunes_closed_sessions_only_for_the_refreshed_host() {
+    let mut app = app(true);
+    let other = Host {
+        alias: "other.invalid".into(),
+        ..host()
+    };
+    assert!(app.add(other.clone(), true));
+    let closed = Key::of(0, &pane(1, ""));
+    let kept = Key::of(0, &pane(2, ""));
+    let offline = Key { host: 1, ..closed };
+    for key in [closed, kept, offline] {
+        app.workspace.open(key);
+    }
+    let text = toml::to_string(&app.snapshot()).unwrap();
+    let mut next = App::empty(toml::from_str(&text).unwrap(), vec![], String::new());
+    next.startup(vec![host()]);
+    assert_eq!(next.snapshot().tabs.len(), 3);
+    reply(&mut next, Ok(vec![pane(2, "")]));
+    assert!(next.snapshot().tabs == [app.reference(kept), app.reference(offline)]);
+
+    assert!(next.add(other, false));
+    next.servers[1].paused = true;
+    next.workspace.open(offline);
+    next.tabs
+        .insert(offline, Tab::test_client(egui::Context::default()));
+    reply(&mut next, Err("No server"));
+    assert!(next.snapshot().tabs == [app.reference(offline)]);
+    assert_eq!(next.workspace.focus, Some(offline));
+    assert!(next.tabs.contains_key(&offline));
+}
+
+#[test]
 fn saved_hosts_restore_pins_and_mutes_after_restart() {
     let mut app = app(true);
     reply(&mut app, Ok(sample()));
@@ -296,12 +328,42 @@ fn reconnect_is_offered_only_for_the_original_live_session() {
     let mut other = pane(1, "");
     other.started += 1;
     reply(&mut app, Ok(vec![other]));
-    assert_eq!(
-        app.resume_label(key),
-        Some(("Disconnected. The session has ended.", false))
-    );
+    assert!(app.resume_label(key).is_none());
     app.reattach(key, &egui::Context::default());
-    assert!(!app.tabs.get_mut(&key).unwrap().live());
+    assert!(!app.tabs.contains_key(&key));
+    assert!(app.workspace.order.is_empty());
+}
+
+#[test]
+fn refresh_removes_ended_tabs_and_saved_placeholders_only_on_confirmation() {
+    let mut app = app(true);
+    reply(&mut app, Ok(sample()));
+    let [closed, kept, placeholder] = [1, 2, 3].map(|id| Key::of(0, &pane(id, "")));
+    for key in [closed, kept, placeholder] {
+        app.prefs.tabs.push(app.reference(key));
+    }
+    for key in [closed, kept] {
+        app.tabs
+            .insert(key, Tab::test_client(egui::Context::default()));
+    }
+    app.workspace.open(closed);
+    app.workspace.split(kept);
+    reply(&mut app, Err("SSH timed out"));
+    assert_eq!(app.snapshot().tabs.len(), 3);
+    assert_eq!(app.tabs.len(), 2);
+
+    reply(&mut app, Ok(vec![pane(2, "")]));
+    assert_eq!(app.workspace.order, [kept]);
+    assert_eq!(app.workspace.primary, Some(kept));
+    assert_eq!(app.workspace.secondary, None);
+    assert_eq!(app.workspace.focus, Some(kept));
+    assert!(!app.tabs.contains_key(&closed));
+    assert!(app.snapshot().tabs == [app.reference(kept)]);
+
+    reply(&mut app, Err("No server"));
+    assert!(app.tabs.is_empty());
+    assert!(app.snapshot().tabs.is_empty());
+    assert!(app.workspace.focus.is_none());
 }
 
 pub(crate) fn position(ctx: &egui::Context, app: &mut App, label: &str) -> egui::Pos2 {

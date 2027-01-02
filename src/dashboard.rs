@@ -20,6 +20,7 @@ pub(crate) enum Dialog {
 
 #[derive(Default)]
 pub(crate) struct Navigation {
+    pub(crate) suppress_close: bool,
     tabs: isize,
     rows: isize,
     open: bool,
@@ -1841,7 +1842,8 @@ impl App {
                     && *key == close_key
                     && modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)
                 {
-                    close |= !repeat;
+                    // Consume the shortcut even if its original target just disappeared.
+                    close |= !repeat && !self.navigation.suppress_close;
                 } else {
                     return true;
                 }
@@ -3561,6 +3563,38 @@ mod tests {
                 assert!(ctx.input(|i| i.key_pressed(egui::Key::Tab)));
             });
         }
+    }
+
+    #[test]
+    fn close_during_refresh_does_not_detach_the_newly_focused_tab() {
+        use crate::trust_tests::{app, pane, reply, sample};
+        use egui::Modifiers as M;
+        let ctx = egui::Context::default();
+        let mut app = app(true);
+        reply(&mut app, Ok(sample()));
+        let [kept, ended] = [1, 2].map(|id| Key::of(0, &pane(id, "")));
+        for key in [kept, ended] {
+            app.workspace.open(key);
+            app.tabs.insert(key, Tab::test_client(ctx.clone()));
+        }
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+
+        for refreshing in [true, false] {
+            let mut input = shortcut_input(egui::Key::W, M::CTRL | M::COMMAND | M::SHIFT);
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+            if refreshing {
+                reply(&mut app, Ok(vec![pane(1, "")]));
+            }
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+            if refreshing {
+                assert_eq!(app.workspace.order, [kept]);
+                assert_eq!(app.workspace.focus, Some(kept));
+                assert!(app.tabs.contains_key(&kept));
+            }
+        }
+        // A fresh shortcut on the next frame still closes the surviving tab.
+        assert!(app.workspace.order.is_empty());
+        assert!(app.tabs.is_empty());
     }
 
     #[test]
