@@ -89,6 +89,8 @@ fn reap_children() {
 pub(crate) enum Error {
     // A working copy is installed, so it is worth trying again.
     Failed(String),
+    // The restored executable has a different identity from the running one.
+    Restored,
     // It may not be, and the backup at this path is the way back. Trying again
     // could replace that backup with a broken copy.
     NotRestored(PathBuf),
@@ -98,6 +100,9 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Failed(why) => f.write_str(why),
+            Error::Restored => f.write_str(
+                "Your previous version was restored. Quit and reopen MuxRoost before trying again.",
+            ),
             Error::NotRestored(backup) => write!(
                 f,
                 "The update failed and the previous version could not be restored. \
@@ -157,7 +162,7 @@ fn install_within(
         return Err(unchanged.into());
     }
     Err(match replace(&backup, &installed.path) {
-        Ok(()) => "The update could not be installed. Your previous version was restored.".into(),
+        Ok(()) => Error::Restored,
         Err(_) if untouched(installed, &backup) => unchanged.into(),
         Err(_) => Error::NotRestored(backup),
     })

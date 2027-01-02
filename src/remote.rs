@@ -2,73 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-#[derive(Default)]
-pub struct Config {
-    pub terminal: Option<String>,
-    pub hosts: Vec<Host>,
-}
-
-impl Config {
-    pub fn read(path: &std::path::Path) -> Result<Self, String> {
-        let source = std::fs::read_to_string(path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => "Configuration file not found. Check the path passed at launch.",
-            std::io::ErrorKind::PermissionDenied => "Cannot read the configuration file. Check its permissions.",
-            std::io::ErrorKind::InvalidData => "Save the configuration file as UTF-8 text.",
-            _ => "Cannot read the requested configuration file. Check that the path points to a readable TOML file.",
-        })?;
-        Self::parse(&source)
-    }
-
-    fn parse(source: &str) -> Result<Self, String> {
-        // Keep launch-file validation separate from persisted profile migrations.
-        // Never render a TOML error verbatim: it includes the source line.
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Launch {
-            terminal: Option<String>,
-            #[serde(default)]
-            hosts: Vec<toml::Table>,
-        }
-        let launch: Launch = toml::from_str(source).map_err(|err: toml::de::Error| {
-            let location = err.span().map(|span| {
-                let line = source.bytes().take(span.start).filter(|b| *b == b'\n').count() + 1;
-                format!(" near line {line}")
-            }).unwrap_or_default();
-            format!("Invalid configuration{location}. Check TOML syntax, terminal and [[hosts]] against example.toml.")
-        })?;
-        if launch
-            .terminal
-            .as_ref()
-            .is_some_and(|t| t.trim().is_empty() || t.chars().any(char::is_control))
-        {
-            return Err(
-                "Set terminal to an executable name or path, or omit it to use Settings.".into(),
-            );
-        }
-        let mut hosts = Vec::new();
-        for (index, fields) in launch.hosts.into_iter().enumerate() {
-            let number = index + 1;
-            if fields
-                .keys()
-                .any(|k| !matches!(k.as_str(), "alias" | "port" | "socket" | "tmux_path"))
-            {
-                return Err(format!(
-                    "Unknown setting in host {number}. Use alias, port, socket or tmux_path."
-                ));
-            }
-            let mut host: Host = fields.try_into().map_err(|_| {
-                format!("Invalid host {number}. Check alias, optional numeric port (1–65535), socket and tmux_path.")
-            })?;
-            host.validate()
-                .map_err(|why| format!("Host {number} · {why}"))?;
-            hosts.push(host);
-        }
-        Ok(Self {
-            terminal: launch.terminal,
-            hosts,
-        })
-    }
-}
+mod config;
+pub use config::Config;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Host {
@@ -648,8 +583,18 @@ impl Host {
 
     // Probe client features before selecting the server for the guarded attach.
     pub fn embedded_attach(&self, p: &Pane) -> String {
-        format!("if {base} -T hyperlinks -V >/dev/null 2>&1; then {base} -T hyperlinks {action}; else {base} {action}; fi",
-            base=self.base(), action=Self::attach_action(p))
+        // The client PID is only known on the tmux host. Run the same POSIX
+        // shell wrapper locally and over SSH, even with a different login shell.
+        let script = include_str!("terminal/attach.sh")
+            .replace("__ATTACH__", &Self::attach_action(p))
+            .replace("__ID__", &p.session.to_string())
+            .replace("__PID__", &p.server.to_string())
+            .replace("__START__", &p.started.to_string())
+            .replace("__BASE__", &self.base());
+        format!(
+            "sh -c {}",
+            shlex::try_quote(&script).expect("validated tmux command")
+        )
     }
 
     pub fn attach(&self, p: &Pane) -> String {

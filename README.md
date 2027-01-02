@@ -67,6 +67,10 @@ These instructions cover version 0.5.2. See the [release checks](MASTER_PLAN.md)
 
 ### Terminal input and disconnects
 
+Each embedded tab stays bound to its original tmux session. Switching sessions inside tmux detaches that client. Open the other session from MuxRoost instead. Each embedded client checks its session on the tmux host every half second. Input can still reach the new session until the switch is detected. This check leaves your tmux hooks unchanged.
+
+If a slow terminal fills its input queue, MuxRoost pauses input and shows a warning. Wait for the terminal to catch up, then choose **Resume input**. Check the command line before pressing Enter because some input may be missing.
+
 Embedded terminals follow application cursor mode for arrows, Home and End. When the application enables bracketed paste, MuxRoost marks both single-line and reviewed pastes. A selection that overlaps either cell of a wide character copies the whole character. In live output, copying a selection joins automatically wrapped rows and preserves explicit line breaks. History snapshots and **Copy screen** retain visible row breaks.
 
 When the terminal detects a disconnect, it stops accepting input and clears any paste awaiting review. Choose **Reconnect** to open a fresh attachment when the host is online and the original session is still running. MuxRoost never sends earlier input again. Check the session before repeating a command because some input may already have reached the host.
@@ -147,7 +151,7 @@ Detection runs on the tmux host with standard shell tools including `awk` and, f
 
 For interactive Codex hooks, run `codex --no-daemon` in each tmux pane. Review the commands in `/hooks`. The [updated helper](integrations/README.md) skips events from a shared server with no matching terminal to prevent updates to another pane. Use automatic detection if your client lacks this flag.
 
-For OpenCode 2, replace the old plugin with the [updated adapter](integrations/v1/muxroost.mjs) saved as `~/.config/opencode/plugins/muxroost.js`. Start each pane with `opencode --standalone` or `opencode run --standalone`. The same adapter supports OpenCode 1.
+For OpenCode 2, update [status.py](integrations/v1/status.py) and replace the old plugin with the [updated adapter](integrations/v1/muxroost.mjs) saved as `~/.config/opencode/plugins/muxroost.js`. Start each pane with `opencode --standalone` or `opencode run --standalone`. The same adapter supports OpenCode 1.
 
 **Settings → Agent status and setup** provides the optional helper and example hooks for Codex, Claude Code and OpenCode. Review and merge them on each agent host. A pane with an explicit event shows its state and source in preview. **Settings → Notifications** lets you choose input requests, errors and turn endings, plus a per-host cooldown. Waiting and errors are selected by default. Turn endings are optional and do not imply success. Turn off **Quiet mode** to receive notifications. Session mute suppresses alerts for that session. An error can interrupt a waiting cooldown. Turn endings have a separate cooldown and cover explicit done events or a transition from working, background, waiting or error to idle for the same agent. Each poll chooses at most one eligible notification per host. A suppressed error or input request cannot hide an eligible turn ending. Initial samples, the first poll after a connection failure and repeated idle samples stay silent.
 

@@ -15,6 +15,12 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#11](https://github.com/nathapp-io/muxroost/issues/11) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
+## Unreleased recovery checks
+
+- Exercise two embedded clients on a disposable tmux server, including a delayed attach, a rename and a session switch. Preserve user hooks and both sessions. Detection is periodic, so input during the interval can reach the switched session.
+- Check that input congestion pauses sending until explicitly resumed, and that a restored install requires reopening before the next update.
+- Exercise OpenCode stream shutdown and replacement of the pane marker by another writer.
+
 ## 0.5.2 release checks
 
 0.5.2 contains #13, #14 and #15. The Release workflow verifies both platform packages before publication.

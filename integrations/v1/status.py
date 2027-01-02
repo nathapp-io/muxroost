@@ -34,9 +34,14 @@ def codex_owns_pane(pane):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         return
-    source, status = sys.argv[1:]
+    source, status = sys.argv[1:3]
+    token = sys.argv[3] if len(sys.argv) == 4 else None
+    if token is not None and (source != "opencode" or status != "clear"):
+        return
+    if source == "opencode" and status != "clear":
+        token = os.environ.get("MUXROOST_OPENCODE_ID")
     if source not in ("codex", "claude", "opencode"):
         return
     if status not in ("working", "waiting", "idle", "error", "clear"):
@@ -45,10 +50,20 @@ def main():
     if not os.environ.get("TMUX") or not re.fullmatch(r"%[0-9]+", pane):
         return
     args = ["tmux", "set-option", "-p", "-t", pane]
-    if status == "clear":
+    if status == "clear" and token is not None:
+        if not re.fullmatch(r"(working|waiting|idle|error):opencode-[0-9]{1,20}", token):
+            return
+        # Compare and clear on the same tmux connection. Another instance
+        # may have taken over the pane since our last event.
+        args = ["tmux", "if-shell", "-F", "-t", pane,
+                "#{==:#{@muxroost}," + token + "}",
+                f"set-option -pu -t {pane} @muxroost"]
+    elif status == "clear":
         args.extend(["-u", "@muxroost"])
     else:
-        args.extend(["@muxroost", f"{status}:{source}-{time.time_ns()}"])
+        if token is not None and not re.fullmatch(r"[0-9]{1,20}", token):
+            return
+        args.extend(["@muxroost", f"{status}:{source}-{token or time.time_ns()}"])
     try:
         if source == "codex" and not codex_owns_pane(pane):
             return

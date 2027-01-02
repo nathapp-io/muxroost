@@ -841,106 +841,6 @@ impl App {
         );
     }
 
-    fn can_preview(&self, id: usize, pane: &Pane) -> bool {
-        self.servers
-            .get(id)
-            .is_some_and(|s| s.online() && !s.paused && s.panes.iter().any(|p| p.same(pane)))
-    }
-
-    fn watch(&mut self, id: usize, pane: Pane) {
-        if !self.can_preview(id, &pane) {
-            self.watch = None;
-            return;
-        }
-        self.serial += 1;
-        self.watch = Some(Watch {
-            id,
-            pane,
-            snapshot: String::new(),
-            at: None,
-            paused: false,
-            failed: false,
-            worker: None,
-            token: self.serial,
-        });
-    }
-
-    fn capture(&mut self) {
-        if let Some(w) = &mut self.watch {
-            let s = &self.servers[w.id];
-            if s.stale() && s.panes.iter().any(|p| p.same(&w.pane)) {
-                w.worker = None;
-                return;
-            }
-        }
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(|w| !self.can_preview(w.id, &w.pane))
-        {
-            self.watch = None;
-            return;
-        }
-        let Some(w) = self.watch.as_mut() else { return };
-        let Some(worker) = &mut w.worker else { return };
-        let latest = worker.latest.borrow_and_update();
-        if !latest.has_changed() {
-            return;
-        }
-        let Some(reply) = latest.as_ref() else { return };
-        match &reply.text {
-            Ok(text) => {
-                w.snapshot.clone_from(text);
-                w.at = Some(reply.at);
-                w.failed = false;
-            }
-            Err(_) if w.at.is_some() => w.failed = true,
-            Err(e) => {
-                w.snapshot = format!("Preview unavailable. {}", e.lines().next().unwrap_or(""));
-                w.failed = true;
-            }
-        }
-    }
-
-    fn update_preview_worker(&mut self, ctx: &egui::Context, minimized: bool) {
-        let visible = self.preview_visible(minimized);
-        let Some(w) = self.watch.as_mut() else { return };
-        if w.paused || !visible || self.servers[w.id].stale() {
-            w.worker = None;
-            return;
-        }
-        if w.worker.is_some() {
-            return;
-        }
-        let host = self.servers[w.id].host.clone();
-        let pane = w.pane.clone();
-        let ctx = ctx.clone();
-        let (tx, latest) = tokio::sync::watch::channel(None);
-        let job = self
-            .runtime
-            .spawn(async move {
-                loop {
-                    let text = host.preview(&pane).await;
-                    let failed = text.is_err();
-                    if publish_preview(
-                        &tx,
-                        Capture {
-                            text,
-                            at: Instant::now(),
-                        },
-                    ) {
-                        ctx.request_repaint_after(REPLY_DELAY);
-                    }
-                    if failed {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-            })
-            .abort_handle();
-        w.worker = Some(PreviewWorker { latest, job });
-    }
-
     // On systems where Instant stops during suspend, a long sleep can leave
     // a full retry interval on the clock. Only bring forward idle inventory polls.
     fn check_resume(&mut self, now: Instant, wall: SystemTime) {
@@ -1165,14 +1065,6 @@ impl App {
             }
         }
         self.capture();
-    }
-
-    fn preview_visible(&self, minimized: bool) -> bool {
-        self.mini.is_none()
-            && self.workspace.primary.is_none()
-            && !self.settings
-            && !self.adding
-            && !minimized
     }
 
     fn next_repaint(&self, now: Instant, minimized: bool) -> Duration {

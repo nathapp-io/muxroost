@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MuxRoost } from '../integrations/v1/muxroost.mjs';
+import adapter, { MuxRoost } from '../integrations/v1/muxroost.mjs';
 
 const home = mkdtempSync('/tmp/muxroost-events-');
 const socket = join(home, 'socket');
@@ -74,6 +74,22 @@ try {
     const before = marker();
     await plugin.event({event});
     assert.equal(marker(), before);
+  }
+  for (const replaced of [false,true]) {
+    let done;
+    const finished = new Promise(resolve=>{done=resolve;});
+    async function* stream() {
+      try {
+        yield {type:'permission.asked', data:{sessionID:'main', id:'q'}};
+        check('opencode','waiting');
+        if (replaced) mux('set-option','-p','-t',pane,'@muxroost','working:opencode-123');
+        yield {type:'location.shutdown'};
+      } finally { done(); }
+    }
+    await adapter.setup({event:{subscribe:()=>stream()}});
+    await finished;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(marker(),replaced ? 'working:opencode-123' : '');
   }
   console.log('Codex, Claude Code and OpenCode pane event checks passed');
 } finally {
