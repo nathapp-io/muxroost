@@ -884,6 +884,21 @@ impl App {
             }
             let mut message = r.message;
             let previous_identity = s.server_identity;
+            // Only a fresh inventory or an empty socket confirms a session ended.
+            // Include restored placeholders that have no attached client yet.
+            let mut ended = Vec::new();
+            let mut reconcile_tabs = |host: &Host, live: &HashSet<sessions::Key>| {
+                self.prefs
+                    .tabs
+                    .retain(|saved| &saved.host != host || live.contains(&saved.key(r.id)));
+                ended.extend(
+                    self.workspace
+                        .order
+                        .iter()
+                        .copied()
+                        .filter(|key| key.host == r.id && !live.contains(key)),
+                );
+            };
             match r.rows {
                 Ok(rows) => {
                     for pane in &rows {
@@ -895,6 +910,7 @@ impl App {
                     }
                     let live: HashSet<_> =
                         rows.iter().map(|p| sessions::Key::of(r.id, p)).collect();
+                    reconcile_tabs(&s.host, &live);
                     // Restore saved marks before alerts see this sample, so a
                     // muted session stays silent after a restart.
                     let slot = s.slot;
@@ -1011,6 +1027,7 @@ impl App {
                     s.alerts.reset_baseline();
                     s.timers.clear();
                     if reason == "No server" {
+                        reconcile_tabs(&s.host, &HashSet::new());
                         s.inventory.get_mut().take();
                         s.panes.clear();
                         s.history.clear();
@@ -1057,6 +1074,13 @@ impl App {
                         delay
                     },
                 );
+            let focus = self.workspace.focus;
+            for key in ended {
+                self.detach(key);
+            }
+            // Input was collected before sync. Never redirect a queued close
+            // to the replacement tab. Navigation resets with the next input.
+            self.navigation.suppress_close |= self.mini.is_none() && self.workspace.focus != focus;
         }
         for id in 0..self.servers.len() {
             let s = &self.servers[id];
