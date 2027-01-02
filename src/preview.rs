@@ -164,16 +164,20 @@ impl App {
                 ),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    let title = if compact {
-                        format!("{} / {host}", selected.title)
-                    } else {
-                        format!("{host} / {}", selected.title)
+                    let title = theme::SessionTitle {
+                        session: &selected.title,
+                        host: &host,
+                        session_first: compact,
+                        protected: self.protected(row.key),
                     };
-                    ui.add(egui::Label::new(Text::new(title).strong()).truncate())
+                    let text = title.fit(ui, "");
+                    let response = ui.add(egui::Label::new(Text::new(text).strong()).truncate());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title.full())
+                    });
+                    response.on_hover_text(title.full());
                 },
-            )
-            .inner
-            .on_hover_text(format!("{} / {}", host, selected.title));
+            );
             if muted {
                 ui.colored_label(DIM, "Muted")
                     .on_hover_text("Excluded from alerts and notification history");

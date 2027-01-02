@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open a session on double-click only when both clicks target the same session, even if a refresh reorders the list.
+- Keep the protection indicator, session name and destination visible together in previews and terminal headers.
+- Preserve restored tabs when editing a profile between an empty socket name and `default`.
+
 - Fix Linux GTK and X11 linking on systems that discard unused libraries.
 - Cancel session and preview clicks when their target changes during a refresh. Wait for a fresh capture before marking resumed previews live.
 - Show the session first in Mini terminals, compact previews and same-host splits. Use Pin window to keep MuxRoost above other windows.

@@ -379,7 +379,13 @@ impl Tab {
 
     // The pane menu and focus routing must finish before clipboard input
     // is delivered. Collect clicks here and apply them in show_body.
-    pub(crate) fn controls(&mut self, ui: &mut egui::Ui, title: &str) -> ClipboardActions {
+    pub(crate) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        host: &str,
+        session_id: Option<u64>,
+        protected: bool,
+    ) -> ClipboardActions {
         use crate::theme::{tool_button, ToolIcon};
         let mut actions = ClipboardActions::default();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -423,7 +429,14 @@ impl Tab {
             )
             .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if self.scroll.toolbar(ui, self.size.rows as usize, title) {
+                let numbered = session_id.map(|id| format!("${id} · {}", self.name));
+                let title = crate::theme::SessionTitle {
+                    host,
+                    session: numbered.as_deref().unwrap_or(&self.name),
+                    session_first: session_id.is_some(),
+                    protected,
+                };
+                if self.scroll.toolbar(ui, self.size.rows as usize, &title) {
                     return;
                 }
                 let text = if let Some(remaining) = self
@@ -431,12 +444,15 @@ impl Tab {
                     .and_then(|t| t.checked_duration_since(std::time::Instant::now()))
                 {
                     ui.ctx().request_repaint_after(remaining);
-                    egui::RichText::new(format!("Copied · {title}")).color(crate::theme::MINT)
+                    egui::RichText::new(title.fit(ui, "Copied · ")).color(crate::theme::MINT)
                 } else {
-                    egui::RichText::new(title)
+                    egui::RichText::new(title.fit(ui, ""))
                 };
-                ui.add(egui::Label::new(text).truncate())
-                    .on_hover_text(format!("{title}\n{link}"));
+                let response = ui.add(egui::Label::new(text).truncate());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title.full())
+                });
+                response.on_hover_text(format!("{}\n{link}", title.full()));
             });
         });
         actions
@@ -444,7 +460,9 @@ impl Tab {
 
     #[cfg(test)]
     fn show(&mut self, ui: &mut egui::Ui, active: bool, font_size: f32, background_opacity: f32) {
-        let actions = ui.horizontal(|ui| self.controls(ui, "fixture")).inner;
+        let actions = ui
+            .horizontal(|ui| self.controls(ui, "fixture", None, false))
+            .inner;
         self.show_body(ui, active, font_size, background_opacity, actions);
     }
 

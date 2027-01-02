@@ -550,6 +550,15 @@ impl Form {
             tmux_path: opt(&self.path),
         };
         host.validate()?;
+        // tmux treats an omitted socket and -L default as the same target.
+        // Keep the saved spelling because restored tabs use exact Host equality.
+        if let Some(original) = self
+            .original
+            .as_ref()
+            .filter(|old| old.same_destination(&host))
+        {
+            host.socket.clone_from(&original.socket);
+        }
         Ok(host)
     }
 }
@@ -1561,7 +1570,11 @@ impl App {
                                 self.preview_key = Some(key);
                             }
                             if response.double_clicked() {
-                                open = Some((key.host, pane));
+                                if self.first_row_click.take() == Some(key) {
+                                    open = Some((key.host, pane));
+                                }
+                            } else if response.clicked_by(egui::PointerButton::Primary) {
+                                self.first_row_click = Some(key);
                             }
                             let star = if row.pinned {
                                 Text::new("★").color(GOLD)
@@ -1787,17 +1800,10 @@ impl App {
                 self.session_actions(ui, key, &host);
                 let protected = self.protected(key);
                 let tab = self.tabs.get_mut(&key)?;
-                // Lead with the part that distinguishes the panes when clipped.
                 let same_host = layout
                     .secondary
                     .is_some_and(|other| other.host == layout.primary.host);
-                let lock = if protected { "🔒 Protected · " } else { "" };
-                let title = if same_host {
-                    format!("{lock}${} · {} / {host}", key.session, tab.name)
-                } else {
-                    format!("{host} / {lock}{}", tab.name)
-                };
-                Some(tab.controls(ui, &title))
+                Some(tab.controls(ui, &host, same_host.then_some(key.session), protected))
             });
             if let Some(actions) = bar.inner {
                 if actions.find {
@@ -2400,6 +2406,16 @@ impl App {
     }
 
     pub fn render(&mut self, ctx: &egui::Context) {
+        // egui counts clicks across widgets. Only a first click on a session
+        // row can arm a double-click, even if polling reorders the list.
+        if ctx.input(|i| {
+            i.pointer.any_click()
+                && !i
+                    .pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+        }) {
+            self.first_row_click = None;
+        }
         if self.dialog.is_none() {
             self.window_shortcuts(ctx);
         }
