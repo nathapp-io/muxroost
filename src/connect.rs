@@ -77,17 +77,28 @@ pub fn failure(stderr: &str, exit: Option<i32>) -> &'static str {
 }
 
 pub fn tmux_failure(lowercase: &str, exit: Option<i32>, local: bool) -> &'static str {
-    if lowercase.contains("no server running")
-        || lowercase.contains("no sessions")
-        || (lowercase.contains("connecting to") && lowercase.contains("no such file"))
+    // Only a tmux diagnostic can confirm that sessions ended. SSH and the
+    // remote shell share stderr and may each describe unrelated failures.
+    if exit == Some(127)
+        || lowercase
+            .lines()
+            .any(|line| line.contains("tmux") && line.contains("not found"))
     {
-        "No server"
-    } else if exit == Some(127) || (lowercase.contains("tmux") && lowercase.contains("not found")) {
         if local {
             "Local tmux not found"
         } else {
             "Remote tmux not found"
         }
+    } else if exit == Some(1)
+        && lowercase.lines().any(|line| {
+            let line = line.trim();
+            line == "no sessions"
+                || line.starts_with("no server running on ")
+                || (line.starts_with("error connecting to ")
+                    && line.ends_with(" (no such file or directory)"))
+        })
+    {
+        "No server"
     } else if local {
         "Local tmux command failed"
     } else {
@@ -180,6 +191,13 @@ Host odd=token
         ] {
             assert_eq!(failure(stderr, Some(255)), expected, "{stderr}");
         }
+    }
+
+    #[test]
+    fn ssh_warning_does_not_hide_an_empty_socket() {
+        let stderr =
+            "debug1: optional identity not found\nno server running on /tmp/tmux-501/default";
+        assert_eq!(failure(stderr, Some(1)), "No server");
     }
 
     #[test]

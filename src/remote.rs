@@ -5,7 +5,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 mod config;
 pub use config::Config;
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Host {
     pub alias: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

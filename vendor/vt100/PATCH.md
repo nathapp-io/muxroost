@@ -16,3 +16,7 @@ dim together, so formatted output restates the one that stays. Recheck
 
 Underline color (SGR 58) is skipped with its parameters. Recheck
 `underline_colour_does_not_change_the_text`.
+
+Screen::scroll_region exposes the active grid's inclusive scrolling margins
+so OSC 8 hyperlinks move with their text during partial scrolling. Recheck
+`partial_scroll_preserves_fixed_links` when updating the terminal parser.

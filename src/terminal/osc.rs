@@ -15,7 +15,7 @@ struct Links {
     rows: VecDeque<Vec<Option<Arc<str>>>>,
     before: (u16, u16),
     after: (u16, u16),
-    bottom: u16,
+    region: (u16, u16),
 }
 
 impl Parser {
@@ -24,7 +24,6 @@ impl Parser {
             term: vt100::Parser::new(rows, cols, 0),
             decoder: vte::Parser::new(),
             links: Links {
-                bottom: rows - 1,
                 rows: vec![Vec::new(); rows.into()].into(),
                 ..Default::default()
             },
@@ -37,13 +36,13 @@ impl Parser {
         self.term.set_size(rows, cols);
         self.links.clear();
         self.links.rows.resize_with(rows.into(), Vec::new);
-        self.links.bottom = rows - 1;
     }
     pub(super) fn process(&mut self, bytes: &[u8]) {
         for &b in bytes {
             self.links.before = self.term.screen().cursor_position();
             self.term.process(std::slice::from_ref(&b));
             self.links.after = self.term.screen().cursor_position();
+            self.links.region = self.term.screen().scroll_region();
             self.decoder.advance(&mut self.links, b);
         }
     }
@@ -68,13 +67,12 @@ impl Links {
     }
 
     fn scroll(&mut self) {
-        if self.before.0 != self.bottom {
-            self.clear();
-            return;
-        }
-        if let Some(mut row) = self.rows.pop_front() {
-            row.clear();
-            self.rows.push_back(row);
+        let (top, bottom) = self.region;
+        if self.before.0 == bottom {
+            if let Some(mut row) = self.rows.remove(top.into()) {
+                row.clear();
+                self.rows.insert(bottom.into(), row);
+            }
         }
     }
 }
@@ -224,5 +222,17 @@ mod tests {
         p.process(b"\x1b]8;;./path\x07test\x1b]8;;\x07");
         p.set_size(4, 40);
         assert!(p.link(0, 2).is_none());
+    }
+
+    #[test]
+    fn partial_scroll_preserves_fixed_links() {
+        let mut p = Parser::new(4, 20);
+        p.process(
+            b"heading\x1b[2;1H\x1b]8;;https://example.org\x07link\x1b]8;;\x07\x1b[2;4r\x1b[4;1H\n",
+        );
+        assert_eq!(p.link(0, 0), None);
+        assert_eq!(p.link(1, 0), None);
+        p.process(b"\x1b[2;3r\x1b[4;1H\x1b]8;;https://fixed.org\x07fixed\x1b]8;;\x07\x1b[3;1H\n");
+        assert_eq!(p.link(3, 0).unwrap().2, "https://fixed.org");
     }
 }

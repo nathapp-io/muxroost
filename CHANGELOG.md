@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep a close click on its original tab if a refresh removes that tab before release.
+- Keep tabs and restored placeholders when verbose SSH output accompanies a missing tmux executable.
+- Preserve saved stars and mutes when a temporary tmux path reaches a different server.
+- Keep hyperlinks aligned with text when only part of the terminal scrolls.
+- Keep OpenCode 1 status updates working after an unknown session is deleted. Replace the installed OpenCode plugin to pick up this fix.
+
 - Detach an embedded client if tmux switches it to a different session. The original tab can reconnect.
 - Pause input when the terminal queue fills. Review the command line before continuing.
 - Clear OpenCode 2 status on shutdown or stream closure while preserving newer pane events. Upgrade the plugin and helper together.
