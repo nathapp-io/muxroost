@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.3
+
+If you installed 0.5.2 with the installer, update from Settings. For 0.5.1 or earlier, install the new package manually. OpenCode users should replace the installed plugin and helper together.
+
 - Open a session on double-click only when both clicks target the same session, even if a refresh reorders the list.
 - Keep the protection indicator, session name and destination visible together in previews and terminal headers.
 - Preserve restored tabs when editing a profile between an empty socket name and `default`.

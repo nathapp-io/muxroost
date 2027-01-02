@@ -15,7 +15,13 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 | 3. MVP | P0–P5 with evidence on each supported desktop | In development |
 | 4. Tracking | [Release tracker #1](https://github.com/nathapp-io/muxroost/issues/1) | Implementation in #2–#9 merged. [#11](https://github.com/nathapp-io/muxroost/issues/11) tracks desktop and integration acceptance. [#10](https://github.com/nathapp-io/muxroost/issues/10) tracks distribution and performance. |
 
-## Unreleased recovery checks
+## 0.5.3 release checks
+
+This release includes #17 through #21. The [Linux job](https://github.com/nathapp-io/muxroost/actions/runs/53310555572/job/165096533542) and the [Intel macOS workflow](https://github.com/nathapp-io/muxroost/actions/runs/53311952439) passed on the merged source. GitHub could not allocate an Apple silicon runner. The Intel workflow built both architectures.
+
+The local Apple silicon verification script passed 333 Rust tests, hooks, tmux checks, formatting, Clippy and a release build. Debian ARM64 passed 344 standard tests plus the two private SSH tests and external terminal handoff. X11 and AT-SPI checks ran on a disposable display. VoiceOver, Wayland and display scaling changes remain unverified.
+
+### Recovery scenarios
 
 - Exercise two embedded clients on a disposable tmux server, including a delayed attach, a rename and a session switch. Preserve user hooks and both sessions. Detection is periodic, so input during the interval can reach the switched session.
 - Check that input congestion pauses sending until explicitly resumed, and that a restored install requires reopening before the next update.
@@ -27,7 +33,7 @@ A developer on Linux or macOS can keep watching a video or typing in Chrome whil
 
 - **Passed** — The new screen detection cases for nax questions, Claude Code sub-agents and narrow terminals, which run in the Rust tests on both systems.
 - **Waived for this release** — On 1 January 2027 the maintainer accepted the open macOS update checks below as untested. They remain unverified and do not block 0.5.2.
-- **After publication** — Publish a small 0.5.3 and confirm the update from the published files on both systems.
+- **After publication** — Confirm the update from 0.5.2 using the published 0.5.3 files on both systems.
 
 ## In-app update checks
 
