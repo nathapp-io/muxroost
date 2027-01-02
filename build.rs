@@ -6,14 +6,21 @@ fn main() {
     build.flag_if_supported("-Wno-unused-parameter");
     match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "linux" => {
-            for lib in ["gtk+-3.0", "x11"] {
+            let libs = ["gtk+-3.0", "x11"];
+            for lib in libs {
                 build.includes(
-                    pkg_config::probe_library(lib)
+                    pkg_config::Config::new()
+                        .cargo_metadata(false)
+                        .probe(lib)
                         .expect("Install libgtk-3-dev and libx11-dev")
                         .include_paths,
                 );
             }
-            build.file("native/linux.c");
+            // Link consumers before their providers for linkers using --as-needed.
+            build.file("native/linux.c").compile("muxdesktop");
+            for lib in libs {
+                pkg_config::probe_library(lib).unwrap();
+            }
             println!("cargo:rustc-link-lib=dl");
         }
         "macos" => {
@@ -23,9 +30,9 @@ fn main() {
             build
                 .flag("-fblocks")
                 .flag("-fobjc-arc")
-                .file("native/macos.m");
+                .file("native/macos.m")
+                .compile("muxdesktop");
         }
         _ => panic!("MuxRoost supports Linux and macOS"),
     }
-    build.compile("muxdesktop");
 }
