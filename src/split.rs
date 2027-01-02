@@ -100,9 +100,12 @@ pub(crate) fn show(ui: &mut Ui, page: f32, rows: usize, share: &mut [f32; 2]) ->
     } else {
         Sense::hover()
     };
-    let label = "Drag to resize the preview. Double-click to reset.";
+    let label = if current.areas.beside {
+        "List width. Left and right arrows resize. Home or double-click resets."
+    } else {
+        "List height. Up and down arrows resize. Home or double-click resets."
+    };
     let mut response = ui.interact(current.divider, ui.id().with("split"), sense);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, movable, label));
     if movable {
         response = response.on_hover_cursor(if current.areas.beside {
             CursorIcon::ResizeHorizontal
@@ -110,28 +113,101 @@ pub(crate) fn show(ui: &mut Ui, page: f32, rows: usize, share: &mut [f32; 2]) ->
             CursorIcon::ResizeVertical
         });
     }
-    if response.double_clicked() {
-        share[index] = crate::Preferences::default().split[index];
-    } else if response.dragged() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let (at, total) = if current.areas.beside {
-                (pos.x - area.left(), area.width())
+    use egui::accesskit::{Action, ActionData};
+    const STEP: f32 = 24.;
+    let (mut step, absolute) = ui.input(|i| {
+        let more = i.num_accesskit_action_requests(response.id, Action::Increment);
+        let less = i.num_accesskit_action_requests(response.id, Action::Decrement);
+        // AT-SPI sends an absolute value in the slider's advertised units.
+        let absolute = i
+            .accesskit_action_requests(response.id, Action::SetValue)
+            .filter_map(|request| match request.data {
+                Some(ActionData::NumericValue(value)) if value.is_finite() => Some(value as f32),
+                _ => None,
+            })
+            .last();
+        (STEP * (more as f32 - less as f32), absolute)
+    });
+    let mut reset = false;
+    if movable && response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+        ui.input_mut(|input| {
+            use egui::Key::*;
+            let (less, more) = if current.areas.beside {
+                (ArrowLeft, ArrowRight)
             } else {
-                (pos.y - area.top(), area.height())
+                (ArrowUp, ArrowDown)
             };
-            let size = (at - DIVIDER / 2.).clamp(current.range.0, current.range.1);
-            // Save only a size that moved the line on screen.
+            if input.consume_key(egui::Modifiers::NONE, less) {
+                step = -STEP;
+            }
+            if input.consume_key(egui::Modifiers::NONE, more) {
+                step = STEP;
+            }
+            reset = input.consume_key(egui::Modifiers::NONE, Home);
+        });
+    }
+    if response.double_clicked() || reset {
+        share[index] = crate::Preferences::default().split[index];
+    } else if movable {
+        let total = if current.areas.beside {
+            area.width()
+        } else {
+            area.height()
+        };
+        let requested = if response.dragged() {
+            response.interact_pointer_pos().map(|pos| {
+                let at = if current.areas.beside {
+                    pos.x - area.left()
+                } else {
+                    pos.y - area.top()
+                };
+                at - DIVIDER / 2.
+            })
+        } else {
+            absolute.or_else(|| (step != 0.).then_some(current.list + step))
+        };
+        if let Some(requested) = requested {
+            let size = requested.clamp(current.range.0, current.range.1);
+            // Do not persist a resize if the divider did not move.
             if (size - current.list).abs() >= 0.5 {
                 share[index] = (size / total).clamp(0.1, 0.9);
+                response.mark_changed();
             }
         }
     }
     let Layout {
         areas: next,
         divider,
-        ..
+        list,
+        range,
     } = layout(area, rows, *share);
-    let active = movable && (response.hovered() || response.dragged());
+    if movable {
+        response.widget_info(|| egui::WidgetInfo::slider(true, list as f64, label));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_min_numeric_value(range.0 as f64);
+            node.set_max_numeric_value(range.1 as f64);
+            node.set_numeric_value_step(STEP as f64);
+            node.add_action(Action::SetValue);
+            if list < range.1 {
+                node.add_action(Action::Increment);
+            }
+            if list > range.0 {
+                node.add_action(Action::Decrement);
+            }
+        });
+        response = response.on_hover_text(label);
+    }
+    let active = movable && (response.hovered() || response.dragged() || response.has_focus());
     let stroke = if active {
         Stroke::new(2_f32, MINT)
     } else {
@@ -161,7 +237,7 @@ pub(crate) fn show(ui: &mut Ui, page: f32, rows: usize, share: &mut [f32; 2]) ->
     next
 }
 
-pub(crate) fn child(ui: &mut Ui, salt: &str, rect: Rect) -> Ui {
+pub(crate) fn child(ui: &mut Ui, salt: impl std::hash::Hash, rect: Rect) -> Ui {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect));
     child.set_clip_rect(ui.clip_rect().intersect(rect));
     child

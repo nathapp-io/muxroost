@@ -73,7 +73,13 @@ On 28 December 2026 the maintainer waived three steps for this release. These ch
 
 The maintainer chose ad hoc macOS signing for this stable release on 28 December 2026. Keep the Gatekeeper warning in the installation guide. Developer ID signing and notarization are deferred.
 
-### Latest regression results on 28 December 2026
+### Desktop verification on 2 January 2027
+
+- On Apple silicon, the verification script passed 329 Rust tests, hook and tmux checks, formatting, Clippy and the release build. The separate font test also passed.
+- On Debian ARM64 in a disposable container, both debug and release builds linked successfully. The standard suite passed 340 tests. Both private-pipe OpenSSH tests and the external terminal handoff test passed separately. X11 focus, typing and pinning passed under Xvfb.
+- A native AT-SPI probe on the isolated X11 display verified search and duplicate session labels, session selection, pinning, Settings and numeric divider resizing. Screen reader speech, Wayland and macOS VoiceOver remain unverified.
+
+### Regression results on 28 December 2026
 
 The following acceptance runs used local builds based on `b8bc5ae` with the changes prepared for 0.4.0. Those builds still displayed preview.3. The [Release workflow](https://github.com/nathapp-io/muxroost/actions/workflows/release.yml) verifies the stable tag and both platform packages before publication.
 

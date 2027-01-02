@@ -423,7 +423,7 @@ fn underline_colour_does_not_change_the_text() {
 #[test]
 fn typing_never_reaches_the_shell_while_a_menu_is_open() {
     // Session actions, the new tab menu, Split and a sidebar group.
-    for (label, nth) in [("•••", 1), ("+", 0), ("Split", 0), ("•••", 0)] {
+    for (label, nth) in [("•••", 1), ("Open…", 0), ("Split", 0), ("•••", 0)] {
         let mut rig = Rig::new(b"$ ");
         let host = rig.app.servers[0].host.clone();
         rig.app.prefs.remember(&host);

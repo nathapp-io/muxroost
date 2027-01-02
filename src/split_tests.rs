@@ -86,6 +86,14 @@ impl Screen {
         self.ctx.run(input, |ctx| app.render(ctx))
     }
 
+    pub(crate) fn exact(&mut self, label: &str) -> Rect {
+        self.texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("Missing {label}"))
+            .1
+    }
+
     // Visible area of the painted text that contains `needle`.
     pub(crate) fn visible(&mut self, needle: &str) -> Option<Rect> {
         fn find(shape: &egui::Shape, needle: &str) -> Option<Rect> {
@@ -201,7 +209,7 @@ fn small_windows_scroll_instead_of_squeezing_the_preview_away() {
     for _ in 0..30 {
         screen.frame(vec![]);
     }
-    assert!(screen.visible("Open here").is_some());
+    assert!(screen.exact("Open session").is_positive());
     assert!(screen.output().height() > 30.);
 }
 
@@ -384,4 +392,88 @@ fn damaged_split_settings_fall_back_to_the_default() {
     }
     let old: Preferences = toml::from_str("quiet = false").unwrap();
     assert_eq!(old.split, Preferences::default().split);
+}
+
+#[test]
+fn keyboard_resizes_and_resets_both_layouts_without_changing_session() {
+    for (width, index, arrow) in [
+        (980., 0, egui::Key::ArrowDown),
+        (1440., 1, egui::Key::ArrowRight),
+    ] {
+        let mut screen = Screen::new(width, 800., 20);
+        screen.ctx.enable_accesskit();
+        let before = screen.app.prefs.split;
+        let selection = screen.app.preview_key;
+        let press = |screen: &mut Screen, key| {
+            for pressed in [true, false] {
+                screen.frame(vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }]);
+            }
+        };
+        for _ in 0..50 {
+            press(&mut screen, egui::Key::Tab);
+            let tree = screen
+                .frame(vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            if tree.nodes.iter().any(|(id, n)| {
+                *id == tree.focus && n.label().is_some_and(|s| s.contains("arrows resize"))
+            }) {
+                break;
+            }
+        }
+        press(&mut screen, arrow);
+        assert!(screen.app.prefs.split[index] > before[index]);
+        press(&mut screen, egui::Key::Home);
+        assert_eq!(screen.app.prefs.split, before);
+        assert_eq!(screen.app.preview_key, selection);
+    }
+}
+
+#[test]
+fn accessibility_sets_divider_position_in_both_layouts() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    for width in [980., 1440.] {
+        let mut screen = Screen::new(width, 800., 20);
+        screen.ctx.enable_accesskit();
+        let tree = screen
+            .frame(vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider)
+            .unwrap();
+        assert!(node.supports_action(Action::SetValue));
+        let min = node.min_numeric_value().unwrap();
+        let max = node.max_numeric_value().unwrap();
+        let middle = (min + max) / 2.;
+        for (value, expected) in [
+            (max + 100., max),
+            (middle, middle),
+            (f64::NAN, middle),
+            (min - 100., min),
+        ] {
+            screen.frame(vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::SetValue,
+                target: *id,
+                data: Some(ActionData::NumericValue(value)),
+            })]);
+            let tree = screen
+                .frame(vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let (_, node) = tree.nodes.iter().find(|(key, _)| key == id).unwrap();
+            assert!((node.numeric_value().unwrap() - expected).abs() < 0.1);
+        }
+    }
 }

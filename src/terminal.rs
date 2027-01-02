@@ -423,7 +423,7 @@ impl Tab {
             )
             .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if self.scroll.toolbar(ui, self.size.rows as usize) {
+                if self.scroll.toolbar(ui, self.size.rows as usize, title) {
                     return;
                 }
                 let text = if let Some(remaining) = self
@@ -431,7 +431,7 @@ impl Tab {
                     .and_then(|t| t.checked_duration_since(std::time::Instant::now()))
                 {
                     ui.ctx().request_repaint_after(remaining);
-                    egui::RichText::new("Copied").color(crate::theme::MINT)
+                    egui::RichText::new(format!("Copied · {title}")).color(crate::theme::MINT)
                 } else {
                     egui::RichText::new(title)
                 };

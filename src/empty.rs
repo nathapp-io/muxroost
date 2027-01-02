@@ -57,7 +57,7 @@ impl App {
                 _ if online => (
                     "No tmux sessions yet".into(),
                     if hosts.iter().any(|&id| self.can_create(id)) {
-                        "Choose + Session to start one."
+                        "Choose New session to start one."
                     } else {
                         ""
                     },

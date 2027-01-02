@@ -63,7 +63,7 @@ fn every_host_has_one_line_in_one_list() {
 fn ten_hosts_fit_the_default_window_and_the_footer_stays_visible() {
     for (width, height, total) in [(980., 700., 12), (980., 700., 40), (1200., 420., 12)] {
         let mut screen = Screen::with(fleet(total, 4), width, height);
-        for label in ["History", "Quiet mode", "Settings", "Quit"] {
+        for label in ["History", "Quiet mode", "Profiles", "Quit"] {
             let found = named(&mut screen, label);
             assert_eq!(found.len(), 1, "{label} at {height}");
             assert!(found[0].height() > 10. && found[0].bottom() < height);
@@ -196,8 +196,7 @@ fn narrow_windows_show_the_same_list_in_the_drawer() {
             screen.frame(vec![]);
         }
         assert_eq!(named(&mut screen, "Box 01").len(), 1);
-        for label in ["History", "Settings", "Quit"] {
-            // The toolbar has its own Settings button above the drawer list.
+        for label in ["History", "Profiles", "Quit"] {
             let found: Vec<_> = named(&mut screen, label)
                 .into_iter()
                 .filter(|r| r.top() > height / 2.)

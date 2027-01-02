@@ -574,29 +574,20 @@ impl App {
         }
     }
 
-    pub(crate) fn pin_window(&mut self, ui: &mut egui::Ui) {
-        let mut pinned = self.prefs.pinned;
-        if ui
-            .checkbox(&mut pinned, "Pin")
-            .on_hover_text(self.shortcut(1))
-            .changed()
-        {
-            self.toggle_pin(ui.ctx());
-        }
-    }
-
-    pub(crate) fn pin_tool(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn pin_tool(&mut self, ui: &mut egui::Ui, show_label: bool) {
         let pinned = self.prefs.pinned;
-        let label = if pinned {
-            "Unpin window"
+        let label = if pinned { "Unpin window" } else { "Pin window" };
+        let hint = if pinned {
+            "Restore normal window stacking"
         } else {
-            "Pin window on top"
+            "Keep MuxRoost above other windows"
         };
-        if theme::tool_button(
+        if theme::toolbar_button(
             ui,
             theme::ToolIcon::Pin(pinned),
-            &format!("{label} · {}", self.shortcut(1)),
+            &format!("{label} · {}\n{hint}", self.shortcut(1)),
             true,
+            show_label.then_some(label),
         )
         .clicked()
         {
@@ -764,9 +755,10 @@ impl App {
             .get(&key)
             .map(|tab| {
                 format!(
-                    "{} · {}",
+                    "${} · {} / {}",
+                    key.session,
                     tab.name,
-                    self.prefs.host_label(&self.servers[key.host].host)
+                    self.target_host(key.host)
                 )
             })
             .unwrap_or_default();
@@ -795,7 +787,7 @@ impl App {
                         true,
                     )
                     .clicked();
-                    self.pin_tool(ui);
+                    self.pin_tool(ui, false);
                     ui.separator();
                     if multiple && ui.available_width() >= 255. {
                         let cycle = self.prefs.cycle_tabs;
@@ -916,7 +908,7 @@ impl App {
         let counts = sessions::work_counts(std::slice::from_ref(row));
         let work = counts.label();
         let server = &self.servers[key.host];
-        let host = self.prefs.host_label(&server.host);
+        let host = self.target_host(key.host);
         let elapsed = server
             .timers
             .get(&key)
@@ -940,7 +932,12 @@ impl App {
         } else {
             ""
         };
-        let title = format!("{lock}{}", pane.title);
+        let mute = if server.muted.contains(&key.session) {
+            "Muted · "
+        } else {
+            ""
+        };
+        let title = format!("{lock}{mute}{}", pane.title);
         let button = ui.interact(rect, ui.id().with(key), egui::Sense::click());
         let painter = ui.painter();
         if button.hovered() || button.has_focus() {
@@ -949,6 +946,17 @@ impl App {
             painter.rect_filled(rect, 0, GOLD.gamma_multiply(0.05));
         }
         painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1_f32, EDGE));
+        if button.has_focus() {
+            painter.rect_stroke(
+                rect.shrink(1.),
+                2.,
+                egui::Stroke::new(2_f32, MINT),
+                egui::StrokeKind::Inside,
+            );
+            if button.gained_focus() {
+                button.scroll_to_me(None);
+            }
+        }
         if index < 9 {
             painter.text(
                 rect.left_center() + vec2(13., 0.),
@@ -1223,7 +1231,7 @@ impl App {
                         true,
                     )
                     .clicked();
-                    self.pin_tool(ui);
+                    self.pin_tool(ui, false);
                     if theme::tool_button(ui, theme::ToolIcon::Minimize, "Minimize", true).clicked()
                     {
                         ctx.send_viewport_cmd(Win::Minimized(true));
@@ -1250,7 +1258,7 @@ impl App {
                             for (index, row) in (offset..).zip(visible) {
                                 if self.mini_row(ui, index, row) {
                                     let key = row.key;
-                                    let pane = &row.panes[0];
+                                    let pane = row.representative();
                                     if ui.input(|i| i.modifiers.command) {
                                         self.home(None);
                                         self.preview_key = Some(key);
