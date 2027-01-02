@@ -54,6 +54,9 @@ impl App {
                 ui.label("Restarting…");
             }
             (Phase::Failed(why), _) => self.failed_update(ui, &why, true),
+            (Phase::RestoredRestartRequired, _) => {
+                self.failed_update(ui, &super::install::Error::Restored.to_string(), false)
+            }
             (Phase::Stuck(why), _) => self.failed_update(ui, &why, false),
             _ => {}
         }

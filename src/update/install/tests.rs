@@ -59,8 +59,10 @@ fn a_stuck_tool_is_stopped_at_its_limit() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+#[cfg(target_os = "linux")]
 const LAUNCH_HOME: &str = "MUXROOST_TEST_LAUNCH_HOME";
 // Set to leave a child running that outlives the restart's patience.
+#[cfg(target_os = "linux")]
 const LAUNCH_SLOW: &str = "MUXROOST_TEST_LAUNCH_SLOW";
 
 // Runs in a process of its own, which a successful launch replaces. Only here
@@ -180,7 +182,9 @@ fn a_long_lived_child_only_delays_the_restart() {
 }
 
 const OLD: &str = "#!/bin/sh\necho \"muxroost 1.0.0\"\n";
-const RESTORED: &str = "The update could not be installed. Your previous version was restored.";
+const RESTORED: &str =
+    "Your previous version was restored. Quit and reopen MuxRoost before trying again.";
+#[cfg(target_os = "linux")]
 const UNCHANGED: &str = "The update could not be installed. Your current version is unchanged.";
 
 fn write(path: &Path, text: &str) {
@@ -282,7 +286,7 @@ async fn a_failed_installer_restores_the_old_version() {
         let (copy, places) = old_copy(&fixture, "linux");
         let package = fetched(&fixture, kind).await;
         let result = install(&package, &copy, &places);
-        assert_eq!(result, Err(Error::Failed(RESTORED.into())), "{kind}");
+        assert_eq!(result, Err(Error::Restored), "{kind}");
         assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD, "{kind}");
         assert_eq!(mode(&copy.path), 0o755, "{kind}");
         assert_eq!(names(copy.path.parent().unwrap()), ["muxroost"]);
@@ -307,16 +311,14 @@ async fn an_installer_that_changed_nothing_leaves_the_copy_alone() {
 
 #[test]
 fn changed_permissions_are_restored() {
+    assert_eq!(Error::Restored.to_string(), RESTORED);
     let fixture = Fixture::new("permissions");
     let (copy, places) = old_copy(&fixture, "linux");
     let package = scripted(
         &fixture,
         "chmod 644 \"$HOME/.local/bin/muxroost\"\nexit 1\n",
     );
-    assert_eq!(
-        install(&package, &copy, &places),
-        Err(Error::Failed(RESTORED.into()))
-    );
+    assert_eq!(install(&package, &copy, &places), Err(Error::Restored));
     assert_eq!(mode(&copy.path), 0o755);
 }
 
@@ -431,10 +433,7 @@ fn a_missing_program_or_app_is_restored() {
         let fixture = Fixture::new(&format!("missing-{os}"));
         let (copy, places) = old_copy(&fixture, os);
         let package = scripted(&fixture, script);
-        assert_eq!(
-            install(&package, &copy, &places),
-            Err(Error::Failed(RESTORED.into()))
-        );
+        assert_eq!(install(&package, &copy, &places), Err(Error::Restored));
         assert_eq!(fs::read_to_string(copy.executable()).unwrap(), OLD, "{os}");
         assert_eq!(mode(&copy.executable()), 0o755, "{os}");
         assert_eq!(names(copy.path.parent().unwrap()).len(), 1, "{os}");
@@ -494,7 +493,7 @@ fn a_stuck_installer_is_stopped_with_everything_it_started() {
     let started = Instant::now();
     let limit = Duration::from_millis(500);
     let result = install_within(&package, &copy, &places, limit);
-    assert_eq!(result, Err(Error::Failed(RESTORED.into())));
+    assert_eq!(result, Err(Error::Restored));
     assert!(started.elapsed() < Duration::from_secs(2));
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(fs::read_to_string(&copy.path).unwrap(), OLD);

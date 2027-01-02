@@ -560,6 +560,7 @@ fn automatic_checks_can_be_turned_off() {
 #[test]
 fn copies_without_an_installer_cannot_update() {
     let mut app = settings_app();
+    app.updates.published = true;
     app.updates.latest = Some(NEXT);
     assert_shows(
         &mut app,

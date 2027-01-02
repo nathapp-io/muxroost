@@ -1,5 +1,12 @@
 # MuxRoost changelog
 
+## Unreleased
+
+- Detach an embedded client if tmux switches it to a different session. The original tab can reconnect.
+- Pause input when the terminal queue fills. Review the command line before continuing.
+- Clear OpenCode 2 status on shutdown or stream closure while preserving newer pane events. Upgrade the plugin and helper together.
+- After an update restores the previous version, ask you to reopen MuxRoost before retrying.
+
 ## 0.5.2
 
 Install this version by hand. Later versions can then be installed from Settings.

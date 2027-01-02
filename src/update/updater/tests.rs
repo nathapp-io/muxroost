@@ -1,6 +1,8 @@
 use super::*;
-use crate::update::{lock, tests::Fixture};
-use std::{ffi::OsString, fs, process::Command, sync::Arc, thread};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use crate::update::lock;
+use crate::update::tests::Fixture;
+use std::{fs, thread};
 
 const NEXT: Version = Version(9, 0, 0);
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -174,7 +176,13 @@ fn an_update_needs_an_installed_copy_and_a_newer_release() {
     };
     const NOT_INSTALLED: &str = "This copy was not installed with install.sh. \
                                      Download the new version from the release page.";
-    refused(&mut Updater::default(), NOT_INSTALLED);
+    refused(
+        &mut Updater {
+            published: true,
+            ..Default::default()
+        },
+        NOT_INSTALLED,
+    );
 
     let mut updater = ready(&fixture);
     updater.latest = None;
@@ -203,6 +211,24 @@ fn a_refused_install_stays_until_the_user_acts() {
     // Moving on from the message resumes the schedule.
     updater.phase = Phase::Idle;
     assert!(updater.due(true, HOUR, tomorrow));
+}
+
+#[test]
+fn restored_copy_requires_restart_before_retry() {
+    let mut app = crate::App::empty(Default::default(), vec![], String::new());
+    app.settings = true;
+    app.updates.latest = Some(NEXT);
+    app.updates
+        .tx
+        .send(Message::Finished(Err(Error::Restored)))
+        .unwrap();
+    app.updates.receive();
+    assert_eq!(app.updates.phase, Phase::RestoredRestartRequired);
+    assert!(app.updates.busy());
+    assert!(!app.updates.schedule_restart());
+    let shown = crate::trust_tests::painted(&mut app);
+    assert!(shown.contains("Quit and reopen"), "{shown}");
+    assert!(!shown.contains("Try again"));
 }
 
 #[test]
@@ -559,7 +585,7 @@ mod linux {
         let sent = announcements(&mut updater);
         updater.start(&rt, &egui::Context::default());
         settle(&mut updater);
-        assert!(matches!(updater.phase, Phase::Failed(_)));
+        assert_eq!(updater.phase, Phase::RestoredRestartRequired);
         assert!(sent.try_recv().is_err());
     }
 

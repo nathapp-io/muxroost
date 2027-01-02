@@ -98,7 +98,7 @@ pub(crate) fn still_running_from(installed: &Installed, exe: &Path) -> Result<()
 pub(crate) struct Package {
     pub dir: PathBuf,
     // Says which release was checked. Only tests read it back.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(test, target_os = "linux")), allow(dead_code))]
     pub version: Version,
 }
 
@@ -227,6 +227,7 @@ mod tests {
     const ASSET: &str = "muxroost-Linux-x86_64";
     const VERSION: Version = Version(9, 0, 0);
     const MISMATCH: &str = "The download does not match its checksum";
+    #[cfg(target_os = "linux")]
     const UNEXPECTED: &str = "The package contains unexpected files";
 
     fn write(path: &Path) {

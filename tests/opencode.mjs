@@ -85,6 +85,17 @@ with open(os.path.join(os.environ['HOME'], 'events'), 'a') as f:
   assert.deepEqual(history().slice(start), [
     'idle','working','waiting','working','idle','working','waiting','idle','working','error','clear',
   ]);
+  for (const shutdown of [true, false]) {
+    const start = history().length;
+    async function* closing() {
+      yield {type:'permission.asked', data:{sessionID:'main', id:'q'}};
+      if (shutdown) yield {type:'location.shutdown'};
+    }
+    await adapter.setup({event:{subscribe:()=>closing()}});
+    for (let i=0; i<100 && history().length<start+2; i++)
+      await new Promise(resolve=>setTimeout(resolve, 20));
+    assert.deepEqual(history().slice(start), ['waiting', 'clear']);
+  }
 } finally {
   rmSync(home, {recursive:true,force:true});
 }

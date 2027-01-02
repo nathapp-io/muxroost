@@ -41,6 +41,7 @@ pub(crate) enum Phase {
     Installing,
     Done,
     Failed(String),
+    RestoredRestartRequired,
     // Failed with no way to retry. Stays for the rest of the session.
     Stuck(String),
 }
@@ -136,6 +137,7 @@ impl Updater {
                 | Phase::Downloading
                 | Phase::Installing
                 | Phase::Done
+                | Phase::RestoredRestartRequired
                 | Phase::Stuck(_)
         )
     }
@@ -279,6 +281,7 @@ impl Updater {
                 Message::Finished(Err(error @ Error::NotRestored(_))) => {
                     Phase::Stuck(error.to_string())
                 }
+                Message::Finished(Err(Error::Restored)) => Phase::RestoredRestartRequired,
                 Message::Finished(Err(Error::Failed(why))) => {
                     self.install_failed = true;
                     Phase::Failed(why)

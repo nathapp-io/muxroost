@@ -1,0 +1,4 @@
+#!/bin/sh
+# Let the monitor's first sample arrive before the client is registered.
+case " $* " in *" attach-session "*) sleep 0.8 ;; esac
+exec tmux "$@"

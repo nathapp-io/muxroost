@@ -1,16 +1,23 @@
 mod compose;
+mod keyboard;
+mod launcher;
 mod links;
 mod osc;
 mod pty;
 mod scrollback;
 mod style;
+
 use crate::remote::{Host, Pane};
 use eframe::egui::{self, Event, Key};
+use keyboard::encode_key;
+#[cfg(test)]
+pub(crate) use launcher::args;
+use launcher::{attach_args, program};
+pub(crate) use launcher::{command, external, HANDOFF_ERROR};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::{
     io::{Read, Write},
-    os::unix::process::CommandExt,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -20,86 +27,6 @@ use std::{
 use style::Style;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-fn encode_key(key: Key, modifiers: egui::Modifiers, application_cursor: bool) -> Option<Vec<u8>> {
-    // xterm CSI modifier parameter, also understood by tmux.
-    let cursor = match key {
-        Key::ArrowUp => Some('A'),
-        Key::ArrowDown => Some('B'),
-        Key::ArrowRight => Some('C'),
-        Key::ArrowLeft => Some('D'),
-        Key::Home => Some('H'),
-        Key::End => Some('F'),
-        _ => None,
-    };
-    let code =
-        1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.ctrl);
-    if let Some(direction) = cursor {
-        return Some(
-            if code == 1 && application_cursor {
-                format!("\x1bO{direction}")
-            } else if code == 1 {
-                format!("\x1b[{direction}")
-            } else {
-                format!("\x1b[1;{code}{direction}")
-            }
-            .into_bytes(),
-        );
-    }
-    let edit = match key {
-        Key::Insert => Some(2),
-        Key::Delete => Some(3),
-        Key::PageUp => Some(5),
-        Key::PageDown => Some(6),
-        _ => None,
-    };
-    if let Some(n) = edit {
-        return Some(
-            if code == 1 {
-                format!("\x1b[{n}~")
-            } else {
-                format!("\x1b[{n};{code}~")
-            }
-            .into_bytes(),
-        );
-    }
-    if key == Key::Space && modifiers.ctrl && !modifiers.alt {
-        return Some(vec![0]);
-    }
-    Some(if modifiers.ctrl && (Key::A..=Key::Z).contains(&key) {
-        vec![key as u8 - Key::A as u8 + 1]
-    } else {
-        let seq = match key {
-            Key::F1 => "\x1bOP",
-            Key::F2 => "\x1bOQ",
-            Key::F3 => "\x1bOR",
-            Key::F4 => "\x1bOS",
-            Key::F5 => "\x1b[15~",
-            Key::F6 => "\x1b[17~",
-            Key::F7 => "\x1b[18~",
-            Key::F8 => "\x1b[19~",
-            Key::F9 => "\x1b[20~",
-            Key::F10 => "\x1b[21~",
-            Key::F11 => "\x1b[23~",
-            Key::F12 => "\x1b[24~",
-            Key::Enter => "\r",
-            Key::Tab if modifiers.shift => "\x1b[Z",
-            Key::Tab => "\t",
-            Key::Backspace => "\x7f",
-            Key::Escape => "\x1b",
-            _ => return None,
-        };
-        seq.as_bytes().to_vec()
-    })
-}
-
-fn program(h: &Host) -> &'static str {
-    if h.local() {
-        "/bin/sh"
-    } else {
-        "ssh"
-    }
-}
 
 fn color(v: vt100::Color, default: egui::Color32) -> egui::Color32 {
     use egui::Color32 as C;
@@ -137,93 +64,6 @@ fn color(v: vt100::Color, default: egui::Color32) -> egui::Color32 {
             }
         }
     }
-}
-
-pub fn args(h: &Host, p: &Pane) -> Vec<String> {
-    attach_args(h, h.attach(p))
-}
-
-fn attach_args(h: &Host, command: String) -> Vec<String> {
-    if h.local() {
-        return vec!["-c".into(), command];
-    }
-    let mut args: Vec<_> = h.ssh_port_args().collect();
-    args.extend([
-        "-tt".into(),
-        "-oRemoteCommand=none".into(),
-        "-oStrictHostKeyChecking=yes".into(),
-        "--".into(),
-        h.alias.clone(),
-        command,
-    ]);
-    args
-}
-
-pub fn command(h: &Host, p: &Pane) -> String {
-    if h.local() {
-        return h.attach(p);
-    }
-    let parts = args(h, p);
-    format!(
-        "ssh {}",
-        shlex::try_join(parts.iter().map(String::as_str)).expect("validated SSH arguments")
-    )
-}
-
-fn external_command(h: &Host, p: &Pane, terminal: &str, macos: bool) -> Command {
-    let mut cmd = if macos {
-        let mut c = Command::new("osascript");
-        c.args([
-            "-e",
-            "on run argv",
-            "-e",
-            "tell application \"Terminal\" to do script (item 1 of argv)",
-            "-e",
-            "end run",
-            "--",
-            &command(h, p),
-        ]);
-        c
-    } else {
-        let mut c = Command::new(terminal);
-        c.args(["-e", program(h)]).args(args(h, p));
-        c
-    };
-    // A new terminal owns its lifetime and must not keep the launcher's pipes open.
-    cmd.env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    cmd
-}
-
-pub(crate) const HANDOFF_ERROR: &str =
-    "External terminal could not open the session. Use Copy attach in the preview to run the command yourself.";
-
-pub fn external(
-    h: &Host,
-    p: &Pane,
-    terminal: &str,
-    errors: mpsc::Sender<()>,
-) -> std::io::Result<()> {
-    let cmd = external_command(h, p, terminal, cfg!(target_os = "macos"));
-    launch(cmd, errors)
-}
-
-fn launch(mut cmd: Command, errors: mpsc::Sender<()>) -> std::io::Result<()> {
-    let mut child = cmd.spawn()?;
-    let started = std::time::Instant::now();
-    thread::spawn(move || {
-        // A terminal can exit nonzero long after a successful handoff.
-        // osascript exits once Terminal accepts or rejects the request.
-        let success = child.wait().is_ok_and(|status| status.success());
-        if !success && (cfg!(target_os = "macos") || started.elapsed().as_secs() < 5) {
-            let _ = errors.send(());
-        }
-    });
-    Ok(())
 }
 
 type Point = (usize, usize);
@@ -320,6 +160,7 @@ pub struct Tab {
     // Text an input method is still composing. It never reaches the shell.
     compose: String,
     shown_pass: u64,
+    congested: bool,
     paste_error: Option<&'static str>,
     scroll: scrollback::Scrollback,
     selection: Selection,
@@ -404,6 +245,7 @@ impl Tab {
             paste: None,
             compose: String::new(),
             shown_pass: 0,
+            congested: false,
             paste_error: None,
             link: Default::default(),
             control,
@@ -446,6 +288,7 @@ impl Tab {
         pty::wake(&self.control);
         self.paste = None;
         self.compose.clear();
+        self.congested = false;
         self.paste_error = None;
         self.scroll = Default::default();
     }
@@ -459,12 +302,24 @@ impl Tab {
     }
 
     fn send(&mut self, bytes: Vec<u8>) -> bool {
-        if self.stopped() || self.input.try_send(bytes).is_err() {
-            self.stop_input();
+        if self.stopped() || self.congested {
             return false;
         }
-        pty::wake(&self.control);
-        true
+        match self.input.try_send(bytes) {
+            Ok(()) => {
+                pty::wake(&self.control);
+                true
+            }
+            Err(mpsc::TrySendError::Full(_)) => {
+                // Never let a later Enter submit a partially delivered command.
+                self.congested = true;
+                false
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.stop_input();
+                false
+            }
+        }
     }
 
     fn paste_bytes(&self, text: &str) -> Vec<u8> {
@@ -556,7 +411,7 @@ impl Tab {
                 ui,
                 ToolIcon::Paste,
                 paste,
-                !self.stopped() && self.paste.is_none(),
+                !self.stopped() && !self.congested && self.paste.is_none(),
             )
             .clicked();
             actions.copy_screen = tool_button(ui, ToolIcon::Screen, "Copy screen", true).clicked();
@@ -616,6 +471,18 @@ impl Tab {
             mut request_paste,
             find: _,
         } = actions;
+        let paused_at_start = self.congested;
+        if self.congested {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    crate::theme::GOLD,
+                    "Input paused. Some text was not sent. Check the command before continuing.",
+                );
+                if ui.button("Resume input").clicked() {
+                    self.congested = false;
+                }
+            });
+        }
         if let Some(error) = self.paste_error {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(crate::theme::GOLD, error);
@@ -690,7 +557,7 @@ impl Tab {
             }
             self.selection = Selection::default();
         }
-        if !reviewing && !self.stopped() {
+        if !reviewing && !self.stopped() && !self.congested {
             self.scroll_input(ui, &response, egui::vec2(cw, ch), focused);
         }
         let hover = if !reviewing && response.hovered() && !response.dragged() {
@@ -885,7 +752,8 @@ impl Tab {
         }
         // egui can run a frame twice. The second pass must not end a composition.
         let repeated = ui.ctx().output(|o| o.num_completed_passes) > 0;
-        let accepts = focused && !self.stopped() && !reviewing;
+        let accepts =
+            focused && !self.stopped() && !paused_at_start && !self.congested && !reviewing;
         if !accepts && !repeated && !self.compose.is_empty() {
             self.compose.clear();
             compose::cancel();
@@ -1010,10 +878,11 @@ impl Tab {
             }
             self.scroll.live();
             if !self.send(bytes) {
+                ui.ctx().request_repaint();
                 break;
             }
         }
-        if request_paste && !received && !self.stopped() {
+        if request_paste && !received && !self.stopped() && !self.congested {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             ui.ctx().request_repaint();
@@ -1055,59 +924,6 @@ mod tests {
             !error.contains("PATH") && !error.contains("/usr/bin"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn adapters_keep_the_same_guarded_destination_as_copy_attach() {
-        let host = Host {
-            alias: "dev@fixture".into(),
-            port: std::num::NonZeroU16::new(2222),
-            socket: Some("work".into()),
-            tmux_path: None,
-        };
-        let pane = Pane {
-            server: 21,
-            started: 10,
-            session: 7,
-            window: 3,
-            pane: 4,
-            activity: 1,
-            attached: false,
-            title: "untrusted $(title)".into(),
-            command: "bash".into(),
-            work: Default::default(),
-            event: String::new(),
-        };
-        let embedded = host.embedded_attach(&pane);
-        assert!(embedded.contains("-T hyperlinks if-shell -F"));
-        assert_eq!(embedded.matches("attach-session").count(), 2);
-        assert!(!embedded.contains("display-message"));
-        assert!(embedded.contains("21:10:$7"));
-        assert!(!embedded.contains("untrusted"));
-        let copied = command(&host, &pane);
-        assert!(!copied.contains("hyperlinks"));
-        assert!(!copied.contains("untrusted"));
-        assert_eq!(shlex::split(&copied).unwrap()[1..], args(&host, &pane));
-        let linux = external_command(&host, &pane, "xterm", false);
-        assert_eq!(linux.get_program(), "xterm");
-        let argv: Vec<_> = linux.get_args().map(|arg| arg.to_str().unwrap()).collect();
-        assert_eq!(&argv[..2], ["-e", "ssh"]);
-        assert_eq!(&argv[2..], args(&host, &pane));
-        let mac = external_command(&host, &pane, "unused", true);
-        assert_eq!(mac.get_program(), "osascript");
-        let mut argv: Vec<_> = mac.get_args().collect();
-        assert_eq!(argv.pop().unwrap(), copied.as_str());
-        assert_eq!(argv.pop().unwrap(), "--");
-    }
-
-    #[test]
-    fn launcher_reports_spawn_and_early_exit_failures() {
-        let (tx, rx) = mpsc::channel();
-        assert!(launch(Command::new("/missing/muxroost-terminal"), tx.clone()).is_err());
-        let mut failed = Command::new("/bin/sh");
-        failed.args(["-c", "exit 1"]);
-        launch(failed, tx).unwrap();
-        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
     }
 
     fn wait_until(mut check: impl FnMut() -> bool) {
@@ -1198,7 +1014,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         external(&host, &pane, "xterm", tx).unwrap();
         let clients = || {
-            let out = Command::new("tmux")
+            let out = std::process::Command::new("tmux")
                 .args(["-L", "p3", "list-clients", "-F", "#{session_id}"])
                 .output()
                 .unwrap();
@@ -1302,6 +1118,158 @@ mod tests {
             .unwrap()
             .process(b"\x1b[1;5H\x1b[41m\x1b[3X");
         assert_eq!(render(&mut tab), shapes + 2);
+    }
+
+    #[tokio::test]
+    async fn switched_client_detaches_without_ending_either_session() {
+        if std::env::var_os("MUXROOST_DISPOSABLE").is_none()
+            || std::env::var_os("TMUX_TMPDIR").is_none()
+        {
+            return;
+        }
+        let host = Host {
+            alias: ":local".into(),
+            port: None,
+            socket: Some(format!("fixture-switch-{}", std::process::id())),
+            tmux_path: None,
+        };
+        host.run("new-session -d -s first 'sleep 30'")
+            .await
+            .unwrap();
+        host.run("new-session -d -s second 'sleep 30'")
+            .await
+            .unwrap();
+        let pane = host
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.title == "first")
+            .unwrap();
+        host.run("set-hook -g client-session-changed[42] 'set-option -g @fixture_hook yes'")
+            .await
+            .unwrap();
+        let hooks = || host.run("show-hooks -g");
+        let before = hooks().await.unwrap();
+        let mut tab = Tab::open(
+            "first".into(),
+            &host,
+            &pane,
+            egui::Context::default(),
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        let clients = || host.run("list-clients -F '#{client_tty}'");
+        let mut tty = String::new();
+        for _ in 0..100 {
+            tty = clients().await.unwrap();
+            if !tty.trim().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(tty.starts_with("/dev/"));
+        let delayed = Host {
+            tmux_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/slow-attach/tmux").into()),
+            ..host.clone()
+        };
+        let mut other = Tab::open(
+            "first".into(),
+            &delayed,
+            &pane,
+            egui::Context::default(),
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        for _ in 0..100 {
+            if clients().await.unwrap().lines().count() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(clients().await.unwrap().lines().count(), 2);
+        assert_eq!(
+            hooks().await.unwrap(),
+            before,
+            "attaching must leave existing hooks alone"
+        );
+        host.run("rename-session -t first renamed").await.unwrap();
+        assert!(tab.live());
+        host.run(&format!("switch-client -c {} -t second", tty.trim()))
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if !tab.live() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(other.live());
+        assert_eq!(clients().await.unwrap().lines().count(), 1);
+        assert_eq!(
+            host.run("show-option -gv @fixture_hook")
+                .await
+                .unwrap()
+                .trim(),
+            "yes"
+        );
+        // Session-specific hooks must also keep working.
+        host.run("set-hook -t second client-session-changed 'set-option -g @local_fixture yes'")
+            .await
+            .unwrap();
+        let remaining = clients().await.unwrap();
+        host.run(&format!("switch-client -c {} -t second", remaining.trim()))
+            .await
+            .unwrap();
+        for _ in 0..150 {
+            if !other.live() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            host.run("show-option -gv @local_fixture")
+                .await
+                .unwrap()
+                .trim(),
+            "yes"
+        );
+        assert!(!other.live());
+        drop(other);
+        for _ in 0..100 {
+            if clients().await.unwrap().trim().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let rows = host.list().await.unwrap();
+        let after = hooks().await.unwrap();
+        host.run("kill-server").await.unwrap();
+        assert_eq!(before, after);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|p| !p.attached));
+        assert!(!tab.live());
+        assert!(tab.scroll.connection().is_none());
+    }
+
+    #[test]
+    fn congestion_keeps_client_alive_and_blocks_partial_commands() {
+        let mut tab = Tab::test_client(egui::Context::default());
+        let rx = tab.intercept_input();
+        for _ in 0..8 {
+            assert!(tab.send(vec![b'a']));
+        }
+        assert!(!tab.send(vec![b'b']));
+        assert!(tab.live());
+        assert_eq!(rx.try_iter().count(), 8);
+        assert!(!tab.send(vec![13]));
+        assert!(rx.try_recv().is_err());
+        tab.congested = false;
+        assert!(tab.send(vec![3]));
+        assert_eq!(rx.try_recv().unwrap(), vec![3]);
+        drop(rx);
+        assert!(!tab.send(vec![13]));
+        assert!(!tab.live());
     }
 
     #[test]
