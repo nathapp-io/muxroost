@@ -1336,3 +1336,164 @@ fn accessibility_names_search_and_disambiguates_duplicate_session_controls() {
         }
     }
 }
+
+#[test]
+fn double_click_requires_the_same_session_across_refreshes() {
+    for reorder in [false, true] {
+        let mut app = app(false);
+        reply(&mut app, Ok(vec![pane(1, ""), pane(2, ""), pane(3, "")]));
+        app.scope = Scope::All;
+        let mut screen = split_tests::Screen::with(app, 980., 700.);
+        for n in 1..=3 {
+            screen.app.tabs.insert(
+                Key::of(0, &pane(n, "")),
+                Tab::test_client(screen.ctx.clone()),
+            );
+        }
+        let pos = screen.exact("fixture-2").center();
+        screen.frame(vec![egui::Event::PointerMoved(pos)]);
+        screen.frame(vec![]);
+        screen.click(pos);
+        let second = Key::of(0, &pane(2, ""));
+        assert_eq!(screen.app.preview_key, Some(second));
+        let alert = if reorder { "waiting:codex-auto" } else { "" };
+        reply(
+            &mut screen.app,
+            Ok(vec![pane(1, ""), pane(2, ""), pane(3, alert)]),
+        );
+        screen.frame(vec![]);
+        screen.click(pos);
+        if reorder {
+            assert_eq!(screen.app.preview_key, Some(Key::of(0, &pane(1, ""))));
+            assert!(screen.app.workspace.focus.is_none());
+        } else {
+            assert_eq!(screen.app.workspace.focus, Some(second));
+        }
+    }
+}
+
+#[test]
+fn long_hosts_do_not_hide_preview_sessions_or_split_protection() {
+    let mut app = App::empty(Preferences::default(), vec![], String::new());
+    for (i, alias) in [
+        "deployer@production-long-common-service.internal.example",
+        "engineer@development-long-common-service.internal.example",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(app.add(
+            Host {
+                alias: (*alias).into(),
+                ..host()
+            },
+            false
+        ));
+        app.servers[i].receive(vec![pane(1, ""), pane(2, "")], true);
+    }
+    app.scope = Scope::All;
+    let mut screen = split_tests::Screen::with(app, 980., 700.);
+    for n in 1..=2 {
+        screen.app.preview_key = Some(Key::of(0, &pane(n, "")));
+        assert!(screen
+            .texts()
+            .iter()
+            .any(|(t, _)| t.contains("deployer") && t.contains(&format!("fixture-{n}"))));
+    }
+    for i in 0..2 {
+        let p = pane(i as u64 + 1, "");
+        let key = Key::of(i, &p);
+        let mut tab = Tab::test_client(screen.ctx.clone());
+        tab.name = p.title;
+        screen.app.tabs.insert(key, tab);
+        screen.app.workspace.protected.insert(key);
+        if i == 0 {
+            screen.app.workspace.open(key);
+        } else {
+            screen.app.workspace.split(key);
+        }
+    }
+    let shown = screen.texts();
+    for n in 1..=2 {
+        assert!(
+            shown.iter().any(|(t, r)| r.top() > 40.
+                && r.bottom() < 75.
+                && t.contains("🔒")
+                && t.contains(&format!("fixture-{n}"))),
+            "{shown:?}"
+        );
+    }
+}
+
+#[test]
+fn long_duplicate_names_keep_destinations_in_mini_and_compact_preview() {
+    let mut app = App::empty(Preferences::default(), vec![], String::new());
+    let mut p = pane(1, "");
+    p.title = "production-reconciliation-service-weekly-job-worker-35".into();
+    let sockets = ["build", "stage"];
+    for (i, socket) in sockets.iter().enumerate() {
+        assert!(app.add(
+            Host {
+                socket: Some((*socket).into()),
+                ..host()
+            },
+            false
+        ));
+        app.servers[i].receive(vec![p.clone()], true);
+    }
+    app.scope = Scope::All;
+    let mut screen = split_tests::Screen::with(app, 480., 600.);
+    for (i, socket) in sockets.iter().enumerate() {
+        screen.app.preview_key = Some(Key::of(i, &p));
+        assert!(screen
+            .texts()
+            .iter()
+            .any(|(t, r)| r.top() > 340. && t.contains("prod") && t.contains(socket)));
+    }
+    screen.size = egui::vec2(640., 396.);
+    screen.app.resize(&screen.ctx);
+    for (i, socket) in sockets.iter().enumerate() {
+        let key = Key::of(i, &p);
+        let mut tab = Tab::test_client(screen.ctx.clone());
+        tab.name = p.title.clone();
+        screen.app.tabs.insert(key, tab);
+        screen.app.open_compact(key, &p, &screen.ctx);
+        assert!(screen
+            .texts()
+            .iter()
+            .any(|(t, r)| r.top() < 34. && t.contains("prod") && t.contains(socket)));
+    }
+}
+
+#[test]
+fn editing_default_socket_spelling_preserves_restored_tabs() {
+    for socket in [None, Some("default".to_owned())] {
+        let old = Host { socket, ..host() };
+        let mut prefs = Preferences::default();
+        prefs.remember(&old);
+        prefs.tabs.push(SavedKey {
+            host: old.clone(),
+            pid: 42,
+            started: 53,
+            session: 1,
+        });
+        let mut app = App::empty(prefs, vec![], String::new());
+        app.form.alias = old.alias.clone();
+        let mut screen = split_tests::Screen::with(app, 980., 900.);
+        press_label(&mut screen, "Save only");
+        press_label(&mut screen, "Edit saved profile");
+        screen.app.form.socket = if old.socket.is_some() {
+            String::new()
+        } else {
+            "default".into()
+        };
+        screen.app.form.display_name = "Build".into();
+        press_label(&mut screen, "Save changes");
+        assert!(screen.app.dialog.is_none());
+        let saved = screen.app.snapshot();
+        assert_eq!(saved.display_name(&old), Some("Build"));
+        assert!(saved.saved == [old.clone()]);
+        assert_eq!(saved.tabs.len(), 1);
+        assert!(saved.tabs[0].host == old);
+    }
+}

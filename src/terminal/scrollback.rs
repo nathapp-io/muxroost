@@ -173,10 +173,15 @@ impl Scrollback {
         format!("History · {start}–{end} of {total}{edge}")
     }
 
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, rows: usize, title: &str) -> bool {
+    pub(super) fn toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        rows: usize,
+        title: &crate::theme::SessionTitle,
+    ) -> bool {
         self.poll(rows);
         if self.reading() {
-            let range = format!("{title} · {}", self.range_label(rows));
+            let range = self.range_label(rows);
             if ui
                 .button("Live")
                 .on_hover_text("Return to live output · Esc")
@@ -187,10 +192,13 @@ impl Scrollback {
             }
             if ui.available_width() > 20. {
                 ui.add(
-                    egui::Label::new(egui::RichText::new(&range).color(crate::theme::GOLD))
-                        .truncate(),
+                    egui::Label::new(
+                        egui::RichText::new(format!("{} · {range}", title.fit(ui, "")))
+                            .color(crate::theme::GOLD),
+                    )
+                    .truncate(),
                 )
-                .on_hover_text(range);
+                .on_hover_text(format!("{} · {range}", title.full()));
             }
             return true;
         }
@@ -199,12 +207,12 @@ impl Scrollback {
                 ui.ctx().request_repaint_after(remaining);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("{title} · {message}"))
+                        egui::RichText::new(format!("{} · {message}", title.fit(ui, "")))
                             .color(crate::theme::GOLD),
                     )
                     .truncate(),
                 )
-                .on_hover_text(message);
+                .on_hover_text(format!("{} · {message}", title.full()));
                 return true;
             }
         }

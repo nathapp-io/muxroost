@@ -100,6 +100,55 @@ pub(crate) fn shortened(
     painter.layout_job(job)
 }
 
+/// Keep both ends of a session title identifiable. A single truncated
+/// label otherwise lets a long first field hide the entire second field.
+pub(crate) struct SessionTitle<'a> {
+    pub host: &'a str,
+    pub session: &'a str,
+    pub session_first: bool,
+    pub protected: bool,
+}
+
+impl SessionTitle<'_> {
+    pub fn full(&self) -> String {
+        let lock = if self.protected {
+            "🔒 Protected · "
+        } else {
+            ""
+        };
+        format!("{lock}{} / {}", self.host, self.session)
+    }
+
+    pub fn fit(&self, ui: &Ui, prefix: &str) -> String {
+        let (first, second) = if self.session_first {
+            (self.session, self.host)
+        } else {
+            (self.host, self.session)
+        };
+        let size = egui::TextStyle::Body.resolve(ui.style()).size;
+        let measure = |s: &str, limit| shortened(ui.painter(), s, size, INK, limit);
+        let width = ui.available_width() - measure(prefix, f32::INFINITY).size().x;
+        let lock = if !self.protected {
+            ""
+        } else if width >= 15. * size {
+            "🔒 Protected · "
+        } else {
+            "🔒 "
+        };
+        let fixed = measure(&format!("{lock} / "), f32::INFINITY).size().x;
+        let budget = (width - fixed - 2.).max(1.);
+        // Give unused space back to the leading field when the other is short.
+        let reserved = measure(second, budget * 0.5).size().x;
+        let leading = measure(first, budget - reserved);
+        let leading = leading
+            .rows
+            .first()
+            .map(|row| row.text())
+            .unwrap_or_default();
+        format!("{prefix}{lock}{leading} / {second}")
+    }
+}
+
 pub(crate) fn window_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/muxroost.png"))
         .expect("invalid embedded MuxRoost icon")

@@ -750,18 +750,8 @@ impl App {
         let mut switch = None;
         let mut back = false;
         let mut expand = false;
-        let title = self
-            .tabs
-            .get(&key)
-            .map(|tab| {
-                format!(
-                    "${} · {} / {}",
-                    key.session,
-                    tab.name,
-                    self.target_host(key.host)
-                )
-            })
-            .unwrap_or_default();
+        let host = self.target_host(key.host);
+        let protected = self.protected(key);
         use theme::{tool_button, ToolIcon};
         let mut actions = terminal::ClipboardActions::default();
         egui::TopBottomPanel::top("compact-terminal-header")
@@ -823,7 +813,7 @@ impl App {
                         }
                     }
                     if let Some(tab) = self.tabs.get_mut(&key) {
-                        actions = tab.controls(ui, &title);
+                        actions = tab.controls(ui, &host, Some(key.session), protected);
                         if actions.find {
                             self.open_find(key, ctx);
                         }
