@@ -155,7 +155,8 @@ fn preview_freezes_while_stale_and_resumes_after_recovery() {
 
     reply(&mut app, Ok(vec![target]));
     let watch = app.watch.as_ref().unwrap();
-    assert!(!watch.failed && !watch.paused);
+    assert!(watch.failed && !watch.paused);
+    assert!(painted(&mut app).contains("NOT UPDATING"));
     app.update_preview_worker(&ctx, false);
     assert!(app.watch.as_ref().unwrap().worker.is_some());
 }
@@ -507,7 +508,29 @@ fn a_failed_first_capture_is_retried_after_a_good_poll() {
     assert!(watch.failed && !watch.paused && watch.worker.is_some());
     reply(&mut app, Ok(vec![target]));
     let watch = app.watch.as_ref().unwrap();
-    assert!(!watch.failed && watch.worker.is_none());
+    assert!(watch.failed && watch.worker.is_none());
+    let (tx, latest) = tokio::sync::watch::channel(None);
+    app.watch.as_mut().unwrap().worker = Some(PreviewWorker {
+        latest,
+        job: app
+            .runtime
+            .spawn(std::future::pending::<()>())
+            .abort_handle(),
+    });
+    // A second inventory must not cancel an in-flight retry.
+    reply(&mut app, Ok(vec![pane(1, "")]));
+    assert!(app.watch.as_ref().unwrap().worker.is_some());
+    publish_preview(
+        &tx,
+        Capture {
+            at: Instant::now(),
+            text: Ok("fresh".into()),
+        },
+    );
+    app.capture();
+    let watch = app.watch.as_ref().unwrap();
+    assert!(!watch.failed);
+    assert_eq!(watch.snapshot, "fresh");
 }
 
 #[test]
@@ -535,7 +558,7 @@ fn a_new_notice_does_not_swallow_typing() {
 #[test]
 fn typing_never_reaches_the_shell_while_a_menu_is_open() {
     use egui::Event;
-    for label in ["•••", "+", "Split"] {
+    for label in ["•••", "Open…", "Split"] {
         let mut app = app(false);
         reply(&mut app, Ok(sample()));
         let ctx = egui::Context::default();

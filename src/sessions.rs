@@ -31,6 +31,16 @@ pub(crate) struct Session {
     pub state: String,
 }
 
+impl Session {
+    // Every session is created from at least one pane.
+    pub(crate) fn representative(&self) -> &Pane {
+        self.panes
+            .iter()
+            .find(|p| p.state() == self.state)
+            .unwrap_or(&self.panes[0])
+    }
+}
+
 pub(crate) fn priority(state: &str) -> u8 {
     match state {
         "error" => 6,

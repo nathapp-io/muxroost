@@ -6,8 +6,27 @@ use theme::{BG, CARD, DIM, EDGE, GOLD, MINT, RED};
 use empty::plural;
 use sessions::{Key, Row};
 
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    #[default]
+    General,
+    Hosts,
+    Notifications,
+    Terminal,
+    Shortcuts,
+}
+
 pub(crate) enum Dialog {
     History,
+    ExistingProfile {
+        saved: Host,
+        connect: bool,
+        focus: bool,
+    },
+    Forget {
+        host: Host,
+        focus: bool,
+    },
     Find(Key, crate::find::Find),
     Rename {
         key: Key,
@@ -54,8 +73,7 @@ fn columns(viewport: f32, width: f32) -> [f32; 5] {
 fn table_cells(
     ui: &mut Ui,
     viewport: f32,
-    prefs: &Preferences,
-    row: Option<(&Row, &Server, bool)>,
+    row: Option<(&Row, &Server, bool, &str)>,
     selected: bool,
 ) -> egui::Response {
     let width = (ui.available_width() - 88.).max(1.);
@@ -64,7 +82,14 @@ fn table_cells(
     } else {
         split::ROW
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, height),
+        if row.is_some() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
     let painter = ui.painter();
     let background = if selected {
         ui.visuals().selection.bg_fill
@@ -77,6 +102,17 @@ fn table_cells(
     painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, EDGE));
     if selected {
         painter.vline(rect.left() + 2., rect.y_range(), Stroke::new(3_f32, MINT));
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(1.),
+            2.,
+            Stroke::new(2_f32, MINT),
+            egui::StrokeKind::Inside,
+        );
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
     }
     let mut x = rect.left() + 10.;
     let y = rect.center().y;
@@ -95,19 +131,14 @@ fn table_cells(
             let line = if below.is_empty() { y } else { y - 9. };
             painter.galley(egui::pos2(x, line - galley.size().y / 2.), galley, color);
             if !below.is_empty() {
-                painter.text(
-                    egui::pos2(x, y + 10.),
-                    egui::Align2::LEFT_CENTER,
-                    below,
-                    egui::FontId::proportional(12.),
-                    DIM,
-                );
+                let detail = theme::shortened(painter, below, 12., DIM, width - 10.);
+                painter.galley(egui::pos2(x, y + 10. - detail.size().y / 2.), detail, DIM);
             }
             x += width;
         }
     };
     let widths = columns(viewport, width - 10.);
-    let Some((row, server, protected)) = row else {
+    let Some((row, server, protected, host)) = row else {
         for (name, width) in ["Session", "Host", "Command", "Status", "Activity"]
             .into_iter()
             .zip(widths)
@@ -116,12 +147,7 @@ fn table_cells(
         }
         return response;
     };
-    let pane = row
-        .panes
-        .iter()
-        .find(|p| p.state() == row.state)
-        .unwrap_or(&row.panes[0]);
-    let host = prefs.host_label(&server.host);
+    let pane = row.representative();
     let stale = server.stale();
     let fade = |color: Color| {
         if stale {
@@ -131,13 +157,18 @@ fn table_cells(
         }
     };
     let color = fade(tone(&row.state));
-    let title = if protected {
-        format!("🔒 {}", pane.title)
-    } else {
-        pane.title.clone()
-    };
-    cell(&title, widths[0], fade(theme::INK), 14., "");
-    cell(&host, widths[1], DIM, 13., "");
+    let muted = server.muted.contains(&row.key.session);
+    let lock = if protected { "🔒 " } else { "" };
+    let mute = if muted { "Muted · " } else { "" };
+    let title = format!("{lock}{mute}{}", pane.title);
+    cell(
+        &title,
+        widths[0],
+        fade(theme::INK),
+        14.,
+        if widths[1] == 0. { host } else { "" },
+    );
+    cell(host, widths[1], DIM, 13., "");
     let work = sessions::work_counts(std::slice::from_ref(row)).label();
     let mut command = pane.source().unwrap_or(&pane.command).to_owned();
     if !work.is_empty() {
@@ -182,7 +213,7 @@ fn table_cells(
     };
     let label = format!(
         "{}, {host}, {command}, {}{}",
-        pane.title,
+        title,
         row.state,
         if stale { ", stale" } else { "" }
     );
@@ -570,16 +601,64 @@ impl App {
         self.filter.clear();
     }
 
+    fn profile_options(&mut self, ui: &mut Ui) -> bool {
+        let mut enter = false;
+        if !self.form.local {
+            enter |= field(
+                ui,
+                "Username",
+                &mut self.form.username,
+                "Optional — use SSH config if blank",
+            );
+            enter |= field(
+                ui,
+                "Port (optional)",
+                &mut self.form.port,
+                "Use SSH config or 22",
+            );
+        }
+        enter |= field(
+            ui,
+            "Display name (optional)",
+            &mut self.form.display_name,
+            "e.g. Build server",
+        );
+        enter |= field(
+            ui,
+            "Group",
+            &mut self.form.group,
+            "Type a group name or leave blank for Ungrouped",
+        );
+        let groups = self.prefs.grouped_saved();
+        if groups.keys().any(|g| !g.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Existing groups");
+                for name in groups.keys().copied().filter(|g| !g.is_empty()) {
+                    if ui
+                        .selectable_label(self.form.group.trim() == name, name)
+                        .clicked()
+                    {
+                        self.form.group = name.into();
+                    }
+                }
+            });
+        }
+        enter
+    }
+
     fn connect_form(&mut self, ui: &mut Ui) {
         ui.set_max_width(ui.available_width().min(620.));
         card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.heading(if self.form.original.is_some() {"Edit host"} else {"Add host"});
+                ui.heading(if self.form.original.is_some() {
+                    "Edit host"
+                } else {
+                    "Add host"
+                });
                 ui.selectable_value(&mut self.form.local, false, "SSH");
                 ui.selectable_value(&mut self.form.local, true, "Local");
             });
-            field(ui, "Display name (optional)", &mut self.form.display_name, "e.g. Build server");
             let mut enter = false;
             if !self.form.local {
                 if !self.aliases.is_empty() {
@@ -607,126 +686,250 @@ impl App {
                     &mut self.form.alias,
                     "Hostname, IP address or SSH alias",
                 );
-                enter |= field(
-                    ui,
-                    "Username",
-                    &mut self.form.username,
-                    "Optional — use SSH config if blank",
-                );
-                enter |= field(ui, "Port (optional)", &mut self.form.port, "Use SSH config or 22");
             } else {
                 ui.label(
                     "Monitor tmux on this computer. Local terminals run as your current account.",
                 );
             }
-            field(ui, "Group", &mut self.form.group, "Type a group name or leave blank for Ungrouped");
-            let groups = self.prefs.grouped_saved();
-            if groups.keys().any(|g| !g.is_empty()) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak("Existing groups");
-                    for name in groups.keys().copied().filter(|g| !g.is_empty()) {
-                        if ui.selectable_label(self.form.group.trim() == name, name).clicked() {
-                            self.form.group = name.into();
-                        }
-                    }
-                });
-            }
+            let editing = self.form.original.is_some();
+            egui::CollapsingHeader::new("Profile and connection options")
+                .id_salt(("options", editing))
+                .default_open(editing)
+                .show(ui, |ui| enter |= self.profile_options(ui));
             ui.collapsing("Socket and tmux path", |ui| {
-                field(
+                enter |= field(
                     ui,
                     "Socket name",
                     &mut self.form.socket,
                     "Optional tmux -L name",
                 );
-                field(
+                enter |= field(
                     ui,
                     "Executable",
                     &mut self.form.path,
                     "Optional absolute path to tmux",
                 );
             });
-            let target = self.form.host();
-            let mut save = false;
-            let mut connect = false;
-            let editing = self.form.original.is_some();
-            let changed = target.as_ref().is_ok_and(|host| self.form.original.as_ref().is_some_and(|old| !old.same_destination(host)));
-            if changed {
-                ui.weak("Changing the destination saves a separate profile. The original stays available.");
-            }
-            ui.horizontal_wrapped(|ui| {
-                let valid = target.is_ok();
-                save = ui.add_enabled(valid, primary(if changed {"Save as new"} else {"Save host"})).clicked();
-                if ui.add_enabled(valid, egui::Button::new("Save and connect")).clicked() {
-                    save = true;
-                    connect = true;
-                }
-                connect |= ui.add_enabled(valid, egui::Button::new("Connect once")).on_hover_text("Connect without saving changes").clicked();
-                if (editing || !self.servers.is_empty()) && ui.button("Cancel").clicked() {
-                    save = false;
-                    connect = false;
-                    enter = false;
-                    self.form = Form::default();
-                    self.home(None);
-                }
-            });
-            match target {
-                Ok(host) => {
-                    ui.colored_label(MINT, host.label());
-                    if enter { if editing {save = true;} else {connect = true;} }
-                    if save || connect { self.submit_profile(host, save, connect); }
-                }
-                Err(e) if self.form.local || !self.form.alias.is_empty() => {ui.colored_label(RED,e);}
-                _ => {}
-            }
+            self.profile_actions(ui, enter);
         });
         ui.add_space(5.);
         if !self.form.local {
             ui.colored_label(DIM, "Verify the host in an SSH terminal first. Background monitoring needs a login that works without prompts.");
         }
-        ui.weak("Save host stores this profile without connecting. Connect once leaves saved profiles unchanged.");
         if self.servers.is_empty() && !self.prefs.saved.is_empty() {
             ui.separator();
             self.host_list(ui);
         }
     }
 
-    fn settings(&mut self, ui: &mut Ui) {
-        // Settings returns before the dashboard's notice, and a release page
-        // that will not open is reported here.
-        self.notice.show(ui);
-        ui.heading("Settings");
-        ui.label(format!(
-            "MuxRoost {}   ·   {}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS
-        ));
-        self.update_settings(ui);
+    fn profile_actions(&mut self, ui: &mut Ui, enter: bool) {
+        let editing = self.form.original.is_some();
+        let target = self.form.host();
+        let mut save = false;
+        let mut connect = false;
+        let changed = target.as_ref().is_ok_and(|host| {
+            self.form
+                .original
+                .as_ref()
+                .is_some_and(|old| !old.same_destination(host))
+        });
+        if changed {
+            ui.weak(
+                "Changing the destination saves a separate profile. The original stays available.",
+            );
+        }
+        let primary_label = if changed {
+            "Save as new"
+        } else if editing {
+            "Save changes"
+        } else {
+            "Save and connect"
+        };
+        let hint = if editing {
+            "Enter saves the profile without connecting."
+        } else {
+            "Enter saves this profile and connects. Connect once leaves saved profiles unchanged."
+        };
+        ui.colored_label(DIM, hint);
+        ui.horizontal_wrapped(|ui| {
+            let valid = target.is_ok();
+            if ui.add_enabled(valid, primary(primary_label)).clicked() || (valid && enter) {
+                save = true;
+                connect = !editing;
+            }
+            if editing {
+                if ui
+                    .add_enabled(valid, egui::Button::new("Save and connect"))
+                    .clicked()
+                {
+                    save = true;
+                    connect = true;
+                }
+            } else if ui
+                .add_enabled(valid, egui::Button::new("Save only"))
+                .clicked()
+            {
+                save = true;
+            }
+            connect |= ui
+                .add_enabled(valid, egui::Button::new("Connect once"))
+                .on_hover_text("Connect without saving changes")
+                .clicked();
+            if (editing || !self.servers.is_empty()) && ui.button("Cancel").clicked() {
+                save = false;
+                connect = false;
+                self.form = Form::default();
+                self.home(None);
+            }
+        });
+        match target {
+            Ok(host) => {
+                ui.colored_label(MINT, host.label());
+                if save {
+                    if let Some(saved) = self.prefs.saved.iter().find(|p| p.same_destination(&host))
+                    {
+                        // An add or a change of destination must not implicitly
+                        // edit a different saved profile. Changing the executable
+                        // also replaces the profile's saved tab identity.
+                        if self.form.original.as_ref() != Some(saved) || *saved != host {
+                            self.dialog = Some(Dialog::ExistingProfile {
+                                saved: saved.clone(),
+                                connect,
+                                focus: true,
+                            });
+                            return;
+                        }
+                    }
+                }
+                if save || connect {
+                    self.submit_profile(host, save, connect);
+                }
+            }
+            Err(e) if self.form.local || !self.form.alias.is_empty() => {
+                ui.colored_label(RED, e);
+            }
+            _ => {}
+        }
+    }
+
+    fn settings_navigation(&mut self, ui: &mut Ui) {
+        use SettingsSection::*;
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Settings");
+            if ui.button("Back to sessions").clicked() {
+                self.settings = false;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (section, name) in [
+                (General, "General"),
+                (Hosts, "Hosts"),
+                (Notifications, "Notifications"),
+                (Terminal, "Terminal"),
+                (Shortcuts, "Shortcuts"),
+            ] {
+                ui.selectable_value(&mut self.settings_section, section, name);
+            }
+        });
         ui.separator();
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        self.notice.show(ui);
+        match self.settings_section {
+            SettingsSection::General => {
+                ui.label(format!(
+                    "MuxRoost {}   ·   {}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS
+                ));
+                self.update_settings(ui);
+                ui.separator();
+                ui.add(
+                    egui::Slider::new(&mut self.prefs.mini_opacity, 60..=100)
+                        .suffix("%")
+                        .text("Pinned Mini opacity"),
+                );
+                ui.checkbox(&mut self.prefs.mini_dense, "Single-line Mini rows");
+                if self.prefs.mini_height.is_some()
+                    && ui.button("Fit Mini height automatically").clicked()
+                {
+                    self.prefs.mini_height = None;
+                }
+                ui.add(
+                    egui::Slider::new(&mut self.prefs.interval, 2..=30)
+                        .text("Refresh interval (seconds)"),
+                );
+                ui.weak("Mini and minimized windows refresh at most once every 10 seconds.");
+            }
+            SettingsSection::Hosts => self.profile_settings(ui),
+            SettingsSection::Notifications => self.notification_settings(ui),
+            SettingsSection::Terminal => {
+                ui.add(
+                    egui::Slider::new(&mut self.prefs.font_size, 11.0..=24.0)
+                        .text("Terminal text size"),
+                );
+                if cfg!(target_os = "linux") {
+                    if let Some(term) = &self.launch_terminal {
+                        ui.label(format!("External terminal for this launch · {term}"));
+                        if ui.button("Use saved terminal instead").clicked() {
+                            self.launch_terminal = None;
+                        }
+                    }
+                    field(
+                        ui,
+                        "Saved external terminal",
+                        &mut self.prefs.terminal,
+                        "Executable supporting -e",
+                    );
+                    if self.prefs.terminal.trim().is_empty() {
+                        ui.colored_label(
+                            GOLD,
+                            "Enter an executable name or path before opening an external terminal.",
+                        );
+                    }
+                    if ui.button("Reset external terminal").clicked() {
+                        self.prefs.terminal = connect::default_terminal();
+                    }
+                }
+                ui.checkbox(&mut self.prefs.restore_tabs, "Restore open tabs on startup");
+                ui.checkbox(
+                    &mut self.prefs.reconnect,
+                    "Reconnect saved SSH profiles on startup",
+                );
+                ui.colored_label(DIM, "Only saved profiles and the default local host retain tabs and protection. Locks survive with tab restore off. No terminal contents or input are saved.");
+                ui.weak("Saved local hosts and hosts in a valid launch file connect automatically. Restored tabs wait for you to open them.");
+                ui.checkbox(
+                    &mut self.prefs.protect_new,
+                    "Protect new sessions from being killed in MuxRoost",
+                );
+            }
+            SettingsSection::Shortcuts => self.desktop_settings(ui),
+        }
+    }
+
+    fn notification_settings(&mut self, ui: &mut Ui) {
         ui.checkbox(&mut self.prefs.quiet, "Quiet mode");
         ui.colored_label(
             DIM,
             "Keep attention badges visible and suppress desktop notifications.",
         );
-        ui.add(
-            egui::Slider::new(&mut self.prefs.mini_opacity, 60..=100)
-                .suffix("%")
-                .text("Pinned Mini opacity"),
-        );
-        ui.checkbox(&mut self.prefs.mini_dense, "Single-line Mini rows");
-        if self.prefs.mini_height.is_some() && ui.button("Fit Mini height automatically").clicked()
-        {
-            self.prefs.mini_height = None;
+        if ui.button("Notification history").clicked() {
+            self.dialog = Some(Dialog::History);
         }
-        ui.collapsing("Notifications", |ui| {
-            if ui.button("Notification history").clicked() {self.dialog=Some(Dialog::History);}
-            let policy = &mut self.prefs.notifications;
-            ui.checkbox(&mut policy.waiting, "Waiting for input");
-            ui.checkbox(&mut policy.errors, "Agent errors");
-            ui.checkbox(&mut policy.finished, "Turn ended (idle or done)");
-            ui.add(egui::Slider::new(&mut policy.cooldown,1..=300).suffix(" s").text("Per-host cooldown"));
-            ui.weak("Desktop alerts can show the agent, session and host display name on your lock screen.");
-            ui.weak("Turn endings have a separate cooldown. Errors can interrupt the waiting cooldown. Quiet mode and session mute take priority.");
-        });
+        let policy = &mut self.prefs.notifications;
+        ui.checkbox(&mut policy.waiting, "Waiting for input");
+        ui.checkbox(&mut policy.errors, "Agent errors");
+        ui.checkbox(&mut policy.finished, "Turn ended (idle or done)");
+        ui.add(
+            egui::Slider::new(&mut policy.cooldown, 1..=300)
+                .suffix(" s")
+                .text("Per-host cooldown"),
+        );
+        ui.weak(
+            "Desktop alerts can show the agent, session and host display name on your lock screen.",
+        );
+        ui.weak("Turn endings have a separate cooldown. Errors can interrupt the waiting cooldown. Quiet mode and session mute take priority.");
         ui.collapsing("Agent status and setup", |ui| {
             ui.label("Codex, Claude Code, nax and OpenCode are detected automatically from visible tmux prompts. Estimates can be wrong. Visible background work can extend an idle event.");
             ui.weak("Optional hooks — review these examples on the tmux host before merging.");
@@ -759,49 +962,9 @@ impl App {
             }
             if count==0 {ui.weak("No agent states in the current inventory.");}
         });
-        self.desktop_settings(ui);
-        ui.checkbox(&mut self.prefs.restore_tabs, "Restore open tabs on startup");
-        ui.checkbox(
-            &mut self.prefs.reconnect,
-            "Reconnect saved SSH profiles on startup",
-        );
-        ui.colored_label(DIM, "Only saved profiles and the default local host retain tabs and protection. Locks survive with tab restore off. No terminal contents or input are saved.");
-        ui.weak("Saved local hosts and hosts in a valid launch file connect automatically. Restored tabs wait for you to open them.");
-        ui.checkbox(
-            &mut self.prefs.protect_new,
-            "Protect new sessions from being killed in MuxRoost",
-        );
-        ui.add(
-            egui::Slider::new(&mut self.prefs.interval, 2..=30).text("Refresh interval (seconds)"),
-        );
-        ui.weak("Mini and minimized windows refresh at most once every 10 seconds.");
-        ui.add(
-            egui::Slider::new(&mut self.prefs.font_size, 11.0..=24.0).text("Terminal text size"),
-        );
-        if cfg!(target_os = "linux") {
-            if let Some(term) = &self.launch_terminal {
-                ui.label(format!("External terminal for this launch · {term}"));
-                if ui.button("Use saved terminal instead").clicked() {
-                    self.launch_terminal = None;
-                }
-            }
-            field(
-                ui,
-                "Saved external terminal",
-                &mut self.prefs.terminal,
-                "Executable supporting -e",
-            );
-            if self.prefs.terminal.trim().is_empty() {
-                ui.colored_label(
-                    GOLD,
-                    "Enter an executable name or path before opening an external terminal.",
-                );
-            }
-            if ui.button("Reset external terminal").clicked() {
-                self.prefs.terminal = connect::default_terminal();
-            }
-        }
-        ui.separator();
+    }
+
+    fn profile_settings(&mut self, ui: &mut Ui) {
         ui.heading("Saved profiles");
         ui.colored_label(
             DIM,
@@ -832,13 +995,10 @@ impl App {
                         self.edit_profile(&host);
                     }
                     if ui.button("Forget").clicked() {
-                        self.forget(&host);
+                        self.dialog = Some(Dialog::Forget { host, focus: true });
                     }
                 })
             });
-        }
-        if ui.button("Back to sessions").clicked() {
-            self.settings = false;
         }
     }
 
@@ -894,7 +1054,14 @@ impl App {
     fn terminal_chooser(&mut self, ui: &mut Ui, split: bool, compact: bool) {
         // egui returns the menu contents only while it closes. Note it ourselves.
         let mut open = false;
-        let menu = ui.menu_button(if split { "Split" } else { "+" }, |ui| {
+        let label = if split {
+            "Split"
+        } else if self.workspace.primary.is_some() {
+            "Open…"
+        } else {
+            "Open session…"
+        };
+        let menu = ui.menu_button(label, |ui| {
             open = true;
             ui.set_max_width(280.);
             if compact {
@@ -920,13 +1087,13 @@ impl App {
                             continue;
                         }
                         empty = false;
-                        let pane = &row.panes[0];
+                        let pane = row.representative();
+                        // A poll can replace this row while the pointer is down.
                         if ui
-                            .button(format!(
-                                "{} / {}",
-                                self.prefs.host_label(&server.host),
-                                pane.title
-                            ))
+                            .push_id(("choose-session", split, row.key), |ui| {
+                                ui.button(format!("{} / {}", self.target_host(id), pane.title))
+                            })
+                            .inner
                             .clicked()
                         {
                             selected = Some((id, pane.clone()));
@@ -1037,7 +1204,10 @@ impl App {
                                             .map(|p| (k, p))
                                     }) {
                                         if ui
-                                            .button(format!("Open {name}"))
+                                            .push_id(("open-saved", saved), |ui| {
+                                                ui.button(format!("Open {name}"))
+                                            })
+                                            .inner
                                             .on_hover_text(&pane.title)
                                             .clicked()
                                         {
@@ -1048,10 +1218,13 @@ impl App {
                                     } else {
                                         let ready = key.is_none_or(|k| !self.servers[k.host].busy);
                                         if ui
-                                            .add_enabled(
-                                                ready,
-                                                egui::Button::new(format!("Connect {name}")),
-                                            )
+                                            .push_id(("connect-saved", saved), |ui| {
+                                                ui.add_enabled(
+                                                    ready,
+                                                    egui::Button::new(format!("Connect {name}")),
+                                                )
+                                            })
+                                            .inner
                                             .clicked()
                                         {
                                             connect = Some(saved.host.clone());
@@ -1063,22 +1236,34 @@ impl App {
                                     continue;
                                 }
                             };
+                            let host = self.target_host(key.host);
                             let Some(tab) = self.tabs.get_mut(&key) else {
                                 continue;
                             };
-                            let host = self.prefs.host_label(&self.servers[key.host].host);
                             let status = tab_status(key, &self.servers[key.host], tab.live());
+                            let name = tab.name.clone();
+                            let label = if self.workspace.order.iter().any(|k| {
+                                *k != key
+                                    && self.tabs.get(k).is_some_and(|other| other.name == name)
+                            }) {
+                                format!("{host} / {name}")
+                            } else {
+                                name.clone()
+                            };
                             let (dot, _) =
                                 ui.allocate_exact_size(vec2(9., 9.), egui::Sense::hover());
                             ui.painter().circle_filled(dot.center(), 4., tone(status));
                             if ui
-                                .selectable_label(self.workspace.focus == Some(key), &tab.name)
-                                .on_hover_text(format!("{host} / {} · {status}", tab.name))
+                                .push_id(("select-tab", key), |ui| {
+                                    ui.selectable_label(self.workspace.focus == Some(key), label)
+                                })
+                                .inner
+                                .on_hover_text(format!("{host} / {name} · {status}"))
                                 .clicked()
                             {
                                 select = Some(key);
                             }
-                            let label = format!("Detach {host} / {}", tab.name);
+                            let label = format!("Detach {host} / {name}");
                             let close = tab_close(ui, key, &label);
                             if reveal && self.workspace.focus == Some(key) {
                                 ui.scroll_to_rect(dot.union(close.rect), None);
@@ -1127,7 +1312,7 @@ impl App {
         .then(|| pane.clone())
     }
 
-    fn session_actions(&mut self, ui: &mut Ui, key: Key) {
+    fn session_actions(&mut self, ui: &mut Ui, key: Key, host: &str) {
         let mut open = false;
         let menu = ui.menu_button("•••", |ui| {
             open = true;
@@ -1228,8 +1413,8 @@ impl App {
         });
         self.chooser_open |= open;
         let label = match self.live_pane(key) {
-            Some(pane) => format!("Actions for {}", pane.title),
-            None => "Session actions".into(),
+            Some(pane) => format!("Actions for {} on {host}", pane.title),
+            None => format!("Actions for session ${} on {host}", key.session),
         };
         menu.response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
@@ -1326,7 +1511,7 @@ impl App {
         // A refresh may have removed the highlighted session before Enter.
         let mut open = (navigation.open
             && (navigation.rows != 0 || previous_selection == self.preview_key))
-            .then(|| (selected.key.host, &selected.panes[0]));
+            .then(|| (selected.key.host, selected.representative()));
         let areas = split::show(ui, page, rows.len(), &mut self.prefs.split);
         // Beside the preview the table is narrow. Keep the host and drop the
         // command and activity, as in a small window.
@@ -1340,7 +1525,7 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(4., 0.);
             ui.spacing_mut().button_padding.x = 8.;
             ui.horizontal(|ui| {
-                table_cells(ui, viewport, &self.prefs, None, false);
+                table_cells(ui, viewport, None, false);
             });
             let height = (areas.list.height() - split::HEADER).max(split::ROW);
             let mut scroll = ScrollArea::vertical()
@@ -1361,15 +1546,15 @@ impl App {
             scroll.show_rows(ui, split::ROW, rows.len(), |ui, range| {
                 for row in &rows[range] {
                     let key = row.key;
-                    let pane = &row.panes[0];
+                    let pane = row.representative();
                     ui.push_id(key, |ui| {
                         ui.horizontal(|ui| {
                             let protected = self.protected(key);
+                            let host = self.target_host(key.host);
                             let response = table_cells(
                                 ui,
                                 viewport,
-                                &self.prefs,
-                                Some((row, &self.servers[key.host], protected)),
+                                Some((row, &self.servers[key.host], protected, &host)),
                                 self.preview_key == Some(key),
                             );
                             if response.clicked() {
@@ -1391,14 +1576,14 @@ impl App {
                                 egui::WidgetInfo::labeled(
                                     egui::WidgetType::Button,
                                     true,
-                                    format!("{action} {}", pane.title),
+                                    format!("{action} {} on {host}", pane.title),
                                 )
                             });
                             if star.clicked() {
                                 let s = &mut self.servers[key.host];
                                 toggle_mark(&mut s.favorites, &mut self.prefs.pins, &s.host, key);
                             }
-                            self.session_actions(ui, key);
+                            self.session_actions(ui, key, &host);
                         })
                     });
                 }
@@ -1407,7 +1592,10 @@ impl App {
         if let Some((id, pane)) = open {
             self.open_tab(id, pane, ui.ctx());
         } else if let Some(row) = rows.iter().find(|r| Some(r.key) == self.preview_key) {
-            self.preview(&mut split::child(ui, "session-preview", areas.preview), row);
+            self.preview(
+                &mut split::child(ui, ("session-preview", row.key), areas.preview),
+                row,
+            );
         }
     }
 
@@ -1443,6 +1631,9 @@ impl App {
                     .hint_text("Search sessions and commands    /")
                     .desired_width(250.),
             );
+            ui.ctx().accesskit_node_builder(search.id, |node| {
+                node.set_label("Search sessions and commands");
+            });
             if shortcut {
                 search.request_focus();
             }
@@ -1453,7 +1644,7 @@ impl App {
             if self.scope.host().is_none() {
                 let ready = (0..self.servers.len()).any(|id| self.can_create(id));
                 new_session = ui
-                    .add_enabled(ready, egui::Button::new("+ Session"))
+                    .add_enabled(ready, egui::Button::new("New session"))
                     .on_hover_text(format!("{}+Shift+{}", mini::OPEN_MOD, self.session_key()))
                     .on_disabled_hover_text(
                         "Needs a connected host with no pending request or creation",
@@ -1508,7 +1699,7 @@ impl App {
                 if !hint.is_empty(){ui.label(hint);}
                 ui.horizontal_wrapped(|ui|{
                     if ui.add_enabled(!s.busy,egui::Button::new(if s.online(){"Refresh"}else{"Retry"})).clicked(){task=Some((id,Task::Refresh));}
-                    if s.online() && !s.busy && s.creation.is_none() && ui.button("+ Session").on_hover_text(format!("{}+Shift+{}",mini::OPEN_MOD,session_key)).clicked(){self.create=Some(id);self.name.clear();}
+                    if s.online() && !s.busy && s.creation.is_none() && ui.button("New session").on_hover_text(format!("{}+Shift+{}",mini::OPEN_MOD,session_key)).clicked(){self.create=Some(id);self.name.clear();}
                     if ui.button("Disconnect").on_hover_text("Stop monitoring and detach embedded tabs").clicked(){disconnect=Some(id);}
 
                 });
@@ -1592,13 +1783,19 @@ impl App {
             header.set_clip_rect(ui.clip_rect().intersect(bounds));
             theme::toolbar_spacing(&mut header);
             let bar = header.horizontal(|ui| {
-                self.session_actions(ui, key);
+                let host = self.target_host(key.host);
+                self.session_actions(ui, key, &host);
                 let protected = self.protected(key);
                 let tab = self.tabs.get_mut(&key)?;
-                let title = if protected {
-                    format!("🔒 Protected · {}", tab.name)
+                // Lead with the part that distinguishes the panes when clipped.
+                let same_host = layout
+                    .secondary
+                    .is_some_and(|other| other.host == layout.primary.host);
+                let lock = if protected { "🔒 Protected · " } else { "" };
+                let title = if same_host {
+                    format!("{lock}${} · {} / {host}", key.session, tab.name)
                 } else {
-                    tab.name.clone()
+                    format!("{host} / {lock}{}", tab.name)
                 };
                 Some(tab.controls(ui, &title))
             });
@@ -1937,7 +2134,17 @@ impl App {
         });
         ui.weak("Last 100 unmuted events since launch, including quiet mode. Desktop alert filters do not hide history.");
         if self.notifications.is_empty() {
-            ui.label("No agent events yet.");
+            ui.label("No notification events recorded since launch.");
+            if self
+                .servers
+                .iter()
+                .enumerate()
+                .any(|(id, s)| attention(id, s) > 0)
+                && ui.button("View current alerts").clicked()
+            {
+                self.show_attention();
+                close = true;
+            }
         }
         let mut open = None;
         ScrollArea::vertical()
@@ -2037,6 +2244,111 @@ impl App {
         false
     }
 
+    fn existing_profile_dialog(
+        &mut self,
+        ui: &mut Ui,
+        saved: &Host,
+        connect: bool,
+        focus: &mut bool,
+    ) -> bool {
+        if !self.prefs.saved.contains(saved) {
+            return true;
+        }
+        let replacing = self.form.original.as_ref() == Some(saved);
+        ui.heading(if replacing {
+            "Replace saved profile?"
+        } else {
+            "Destination already saved"
+        });
+        if let Some(name) = self.prefs.display_name(saved) {
+            ui.strong(name);
+        }
+        ui.label(saved.label());
+        let path = saved.tmux_path.as_deref().unwrap_or("Automatic");
+        ui.label(format!("Saved tmux executable · {path}"));
+        if replacing {
+            let path = self.form.path.trim();
+            ui.label(format!(
+                "New tmux executable · {}",
+                if path.is_empty() { "Automatic" } else { path }
+            ));
+            ui.label("Replacing this profile can remove restored tabs. Running tmux sessions will continue.");
+        } else {
+            ui.label("The saved name, group, executable and restored tabs will stay unchanged. Edit the saved profile to make changes.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            let cancel = ui.button("Cancel");
+            if std::mem::take(focus) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                return true;
+            }
+            if replacing {
+                if ui
+                    .button(if connect {
+                        "Replace and connect"
+                    } else {
+                        "Replace profile"
+                    })
+                    .clicked()
+                {
+                    if let Ok(host) = self.form.host() {
+                        if saved.same_destination(&host) {
+                            self.submit_profile(host, true, connect);
+                        }
+                    }
+                    return true;
+                }
+            } else {
+                if connect && ui.button("Connect saved profile").clicked() {
+                    self.submit_profile(saved.clone(), false, true);
+                    return true;
+                }
+                if ui.button("Edit saved profile").clicked() {
+                    self.edit_profile(saved);
+                    return true;
+                }
+            }
+            false
+        })
+        .inner
+    }
+
+    fn forget_dialog(&mut self, ui: &mut Ui, host: &Host, focus: &mut bool) -> bool {
+        ui.heading(format!("Forget {}?", self.prefs.host_label(host)));
+        ui.label(host.label());
+        let saved = self.snapshot();
+        let count = |items: &[SavedKey]| items.iter().filter(|r| &r.host == host).count();
+        let records = [
+            plural(count(&saved.tabs), "tab"),
+            plural(count(&saved.locks), "lock"),
+            plural(count(&saved.pins), "pin"),
+            plural(count(&saved.mutes), "mute"),
+        ]
+        .join(", ");
+        ui.label("Remove this profile, its group, display name and saved records?");
+        ui.label(records);
+        ui.label(
+            "Pending creation records will also be removed. Running tmux sessions will continue.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            let cancel = ui.button("Cancel");
+            if std::mem::take(focus) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                return true;
+            }
+            if ui.button(Text::new("Forget profile").color(RED)).clicked() {
+                self.forget(host);
+                return true;
+            }
+            false
+        })
+        .inner
+    }
+
     fn show_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
@@ -2044,12 +2356,20 @@ impl App {
         let id = match &dialog {
             Dialog::Find(key, _) => egui::Id::new(("find-terminal", key)),
             Dialog::Rename { key, .. } => egui::Id::new(("rename-session", key)),
+            Dialog::ExistingProfile { .. } => egui::Id::new("existing-profile"),
+            Dialog::Forget { .. } => egui::Id::new("forget-profile"),
             Dialog::History => egui::Id::new("notification-history"),
         };
         let response = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 48.).clamp(180., 720.));
             match &mut dialog {
                 Dialog::History => self.notification_history(ui),
+                Dialog::ExistingProfile {
+                    saved,
+                    connect,
+                    focus,
+                } => self.existing_profile_dialog(ui, saved, *connect, focus),
+                Dialog::Forget { host, focus } => self.forget_dialog(ui, host, focus),
                 Dialog::Rename {
                     key,
                     epoch,
@@ -2165,10 +2485,11 @@ impl App {
                             self.settings_badge(ui, &settings);
                             if settings.clicked() {
                                 self.workspace.dashboard();
+                                self.settings_section = SettingsSection::General;
                                 self.settings = true;
                                 self.host_drawer = false;
                             }
-                            self.pin_tool(ui);
+                            self.pin_tool(ui, false);
                             if theme::icon_button(
                                 ui,
                                 theme::Icon::Mini,
@@ -2194,9 +2515,14 @@ impl App {
                         {
                             self.host_drawer = !self.host_drawer;
                         }
-                        theme::mark(ui);
-                        ui.label(Text::new("MuxRoost").size(17.).strong().color(MINT));
-                        ui.label(plural(total, "pane"));
+                        let compact = ui.ctx().screen_rect().width() < 640.;
+                        if !compact {
+                            theme::mark(ui);
+                            ui.label(Text::new("MuxRoost").size(17.).strong().color(MINT));
+                        }
+                        if ui.ctx().screen_rect().width() >= 410. {
+                            ui.label(plural(total, "pane"));
+                        }
                         if ui
                             .button(Text::new(plural(needs, "alert")).color(if needs > 0 {
                                 GOLD
@@ -2214,11 +2540,16 @@ impl App {
                         {
                             self.resize(ctx);
                         }
-                        self.pin_window(ui);
-                        let settings = ui.button("Settings");
+                        self.pin_tool(ui, !compact);
+                        let settings = if compact {
+                            theme::tool_button(ui, theme::ToolIcon::Settings, "Settings", true)
+                        } else {
+                            ui.button("Settings")
+                        };
                         self.settings_badge(ui, &settings);
                         if settings.clicked() {
                             self.workspace.dashboard();
+                            self.settings_section = SettingsSection::General;
                             self.settings = !self.settings;
                             self.host_drawer = false;
                         }
@@ -2289,9 +2620,17 @@ impl App {
                     self.terminal_panes(ui, layout, before, overlay, suppress_input);
                 } else {
                     ctx.memory_mut(|m| m.surrender_focus(terminal_id()));
+                    if self.settings {
+                        self.settings_navigation(ui);
+                    }
                     let page = ui.available_height();
                     ScrollArea::vertical()
-                        .id_salt(("page", self.scope, self.adding, self.settings))
+                        .id_salt((
+                            "page",
+                            self.scope,
+                            self.adding,
+                            self.settings.then_some(self.settings_section),
+                        ))
                         .show(ui, |ui| self.dashboard(ui, page));
                 }
             });
@@ -3206,7 +3545,8 @@ mod tests {
             app.settings = false;
             app.watch.as_mut().unwrap().paused = false;
             app.update_preview_worker(&ctx, false);
-            assert!(app.watch.as_ref().unwrap().worker.is_some());
+            let resumed = app.watch.as_ref().unwrap();
+            assert!(resumed.worker.is_some() && resumed.reconnecting);
         }
         app.disconnect(0);
         assert!(app.watch.is_none());

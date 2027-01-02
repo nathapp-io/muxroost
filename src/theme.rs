@@ -152,11 +152,31 @@ pub(crate) enum ToolIcon {
 }
 
 pub(crate) fn tool_button(ui: &mut Ui, icon: ToolIcon, label: &str, enabled: bool) -> Response {
+    toolbar_button(ui, icon, label, enabled, None)
+}
+
+pub(crate) fn toolbar_button(
+    ui: &mut Ui,
+    icon: ToolIcon,
+    label: &str,
+    enabled: bool,
+    caption: Option<&str>,
+) -> Response {
     let selected = matches!(icon, ToolIcon::Pin(true) | ToolIcon::Sidebar(true));
+    let caption = caption.map(|text| {
+        ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            INK,
+        )
+    });
+    let width = 28. + caption.as_ref().map_or(0., |text| text.size().x + 8.);
     let response = ui
         .add_enabled(
             enabled,
-            egui::Button::new("").frame(false).min_size(vec2(28., 28.)),
+            egui::Button::new("")
+                .frame(false)
+                .min_size(vec2(width, 28.)),
         )
         .on_hover_text(label)
         .on_disabled_hover_text(label);
@@ -188,7 +208,16 @@ pub(crate) fn tool_button(ui: &mut Ui, icon: ToolIcon, label: &str, enabled: boo
         Color::from_rgb(193, 203, 215)
     };
     let pen = Stroke::new(1.5_f32, color);
-    let at = |x, y| response.rect.center() + vec2(x - 8., y - 8.);
+    let mut center = response.rect.center();
+    if let Some(text) = caption {
+        center.x = response.rect.left() + 14.;
+        painter.galley_with_override_text_color(
+            center + vec2(14., -text.size().y / 2.),
+            text,
+            color,
+        );
+    }
+    let at = |x, y| center + vec2(x - 8., y - 8.);
     let line = |points: &[(f32, f32)]| {
         painter.add(egui::Shape::line(
             points.iter().map(|&(x, y)| at(x, y)).collect(),

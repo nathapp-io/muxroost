@@ -248,11 +248,14 @@ fn publish_preview(tx: &tokio::sync::watch::Sender<Option<Capture>>, capture: Ca
 }
 
 struct Watch {
+    manual: bool,
     id: usize,
     pane: Pane,
     snapshot: String,
     at: Option<Instant>,
     paused: bool,
+    // The retained snapshot predates a pause or a hidden preview.
+    reconnecting: bool,
     // The last capture failed. Keep its text and try again after a good poll.
     failed: bool,
     worker: Option<PreviewWorker>,
@@ -295,6 +298,7 @@ struct App {
     adding: bool,
     host_drawer: bool,
     settings: bool,
+    settings_section: dashboard::SettingsSection,
     notice: notice::Notice,
     mini: Option<mini::Desktop>,
     dashboard_monitor: Option<egui::Vec2>,
@@ -423,6 +427,7 @@ impl App {
             adding: true,
             host_drawer: false,
             settings: false,
+            settings_section: Default::default(),
             notice,
             mini: None,
             dashboard_monitor: None,
@@ -523,6 +528,46 @@ impl App {
                 .extend(w.protected.iter().copied().filter(|k| k.host == id));
         }
         self.prefs.forget(host);
+    }
+
+    fn target_host(&self, id: usize) -> String {
+        let host = &self.servers[id].host;
+        // Keep the port and socket at the visible end of a clipped title.
+        let (name, suffix) = host.label_parts();
+        let label = self.prefs.display_name(host).unwrap_or(&name);
+        let target = if suffix.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{} · {label}", suffix.trim_start_matches(" / "))
+        };
+        // Even the qualifiers can share a long prefix. Give such destinations
+        // distinct leading numbers, including when display names coincide.
+        let ambiguous = self.servers.iter().enumerate().any(|(other, server)| {
+            if other == id {
+                return false;
+            }
+            let peer = &server.host;
+            if host.port != peer.port {
+                return false;
+            }
+            match (host.socket.as_deref(), peer.socket.as_deref()) {
+                (Some(a), Some(b)) => a.chars().take(8).eq(b.chars().take(8)),
+                (None, None) => {
+                    let other = self.prefs.display_name(peer).unwrap_or(if peer.local() {
+                        "This computer"
+                    } else {
+                        &peer.alias
+                    });
+                    label.chars().take(8).eq(other.chars().take(8))
+                }
+                _ => false,
+            }
+        });
+        if ambiguous {
+            format!("{} · {target} ({})", id + 1, host.label())
+        } else {
+            target
+        }
     }
 
     fn reference(&self, key: sessions::Key) -> SavedKey {
@@ -974,9 +1019,8 @@ impl App {
                     }
                     s.alerts.policy = self.prefs.notifications;
                     let notification = s.receive(rows, self.prefs.quiet);
-                    if let Some(w) = self.watch.as_mut().filter(|w| w.id == r.id && w.failed) {
-                        w.failed = false;
-                        w.worker = None;
+                    if let Some(w) = self.watch.as_mut().filter(|w| w.id == r.id) {
+                        w.retry_failed_capture();
                     }
                     for event in s.alerts.events.drain(..) {
                         self.notifications.push_front(alerts::Entry {
@@ -1043,7 +1087,7 @@ impl App {
                 self.name.clear();
                 message.get_or_insert_with(|| {
                     format!(
-                    "{} · The tmux server changed. Review the session list and reopen + Session.",
+                    "{} · The tmux server changed. Review the session list and reopen New session.",
                     s.host.label()
                 )
                 });

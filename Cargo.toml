@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 ab_glyph = "0.2"
-eframe = { version = "0.31", default-features = false, features = ["persistence", "default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "persistence", "default_fonts", "glow", "x11", "wayland"] }
 portable-pty = "0.9"
 libc = "0.2"
 vt100 = "0.15"

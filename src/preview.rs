@@ -4,6 +4,24 @@ use egui::{vec2, Color32 as Color, Frame, RichText as Text, ScrollArea, Ui};
 use sessions::Row;
 use theme::{DIM, GOLD, MINT};
 
+impl Watch {
+    // An inventory reply permits a retry, but only a successful capture can
+    // mark output live. Never cancel a retry still awaiting its first sample.
+    pub(crate) fn retry_failed_capture(&mut self) {
+        if self.failed
+            && self.worker.as_ref().is_some_and(|worker| {
+                worker
+                    .latest
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|sample| sample.text.is_err())
+            })
+        {
+            self.worker = None;
+        }
+    }
+}
+
 impl App {
     pub(crate) fn can_preview(&self, id: usize, pane: &Pane) -> bool {
         self.servers
@@ -18,11 +36,13 @@ impl App {
         }
         self.serial += 1;
         self.watch = Some(Watch {
+            manual: false,
             id,
             pane,
             snapshot: String::new(),
             at: None,
             paused: false,
+            reconnecting: false,
             failed: false,
             worker: None,
             token: self.serial,
@@ -34,6 +54,8 @@ impl App {
             let s = &self.servers[w.id];
             if s.stale() && s.panes.iter().any(|p| p.same(&w.pane)) {
                 w.worker = None;
+                // Recovery of the host does not refresh the retained snapshot.
+                w.failed = true;
                 return;
             }
         }
@@ -57,6 +79,7 @@ impl App {
                 w.snapshot.clone_from(text);
                 w.at = Some(reply.at);
                 w.failed = false;
+                w.reconnecting = false;
             }
             Err(_) if w.at.is_some() => w.failed = true,
             Err(e) => {
@@ -71,6 +94,7 @@ impl App {
         let Some(w) = self.watch.as_mut() else { return };
         if w.paused || !visible || self.servers[w.id].stale() {
             w.worker = None;
+            w.reconnecting = w.at.is_some();
             return;
         }
         if w.worker.is_some() {
@@ -115,50 +139,105 @@ impl App {
 
     pub(crate) fn preview(&mut self, ui: &mut Ui, row: &Row) {
         let id = row.key.host;
-        let mut index = self
+        let target = row.representative();
+        // Keep a user's chosen pane across reordering, but use the newest
+        // metadata. Fall back to the alert when that pane has disappeared.
+        let (mut selected, mut manual) = self
             .watch
             .as_ref()
-            .filter(|watch| watch.id == id)
-            .and_then(|watch| row.panes.iter().position(|pane| pane.same(&watch.pane)))
-            .unwrap_or(0);
-        let host = self.prefs.host_label(&self.servers[id].host);
+            .filter(|w| w.id == id && (w.manual || w.paused))
+            .and_then(|w| {
+                row.panes
+                    .iter()
+                    .find(|p| p.same(&w.pane))
+                    .map(|p| (p, w.manual))
+            })
+            .unwrap_or((target, false));
+        let host = self.target_host(id);
+        let compact = ui.available_width() < 625.;
+        let muted = self.servers[id].muted.contains(&row.key.session);
         ui.horizontal_wrapped(|ui| {
             ui.allocate_ui_with_layout(
-                vec2(ui.available_width().min(260.), 36.),
+                vec2(
+                    ui.available_width().min(if compact { 180. } else { 260. }),
+                    36.,
+                ),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.add(egui::Label::new(Text::new(&row.panes[index].title).strong()).truncate())
+                    let title = if compact {
+                        format!("{} / {host}", selected.title)
+                    } else {
+                        format!("{host} / {}", selected.title)
+                    };
+                    ui.add(egui::Label::new(Text::new(title).strong()).truncate())
                 },
             )
             .inner
-            .on_hover_text(format!("{} / {}", host, row.panes[index].title));
-            let label = |pane: &Pane| format!("@{}  %{}", pane.window, pane.pane);
-            egui::ComboBox::from_id_salt(("panes", row.key))
-                .selected_text(label(&row.panes[index]))
-                .show_ui(ui, |ui| {
-                    for (i, pane) in row.panes.iter().enumerate() {
-                        ui.selectable_value(&mut index, i, label(pane))
-                            .on_hover_text(&pane.command);
-                    }
-                })
-                .response
-                .on_hover_text("Select window and pane");
-            let pane = &row.panes[index];
+            .on_hover_text(format!("{} / {}", host, selected.title));
+            if muted {
+                ui.colored_label(DIM, "Muted")
+                    .on_hover_text("Excluded from alerts and notification history");
+            }
+            if row.panes.len() > 1 {
+                egui::ComboBox::from_id_salt(("panes", row.key))
+                    .selected_text(format!("@{}  %{}", selected.window, selected.pane))
+                    .show_ui(ui, |ui| {
+                        for p in &row.panes {
+                            let source = p.source().unwrap_or(&p.command);
+                            let label =
+                                format!("@{} %{} · {source} {}", p.window, p.pane, p.state());
+                            if ui
+                                .push_id((p.window, p.pane), |ui| {
+                                    ui.selectable_label(p.same(selected), label)
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                selected = p;
+                                manual = true;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Select window and pane");
+            }
+            if row.needs
+                && !selected.same(target)
+                && ui
+                    .push_id((target.window, target.pane), |ui| {
+                        ui.button(format!("{} in %{} · View", row.state, target.pane))
+                    })
+                    .inner
+                    .clicked()
+            {
+                selected = target;
+                manual = false;
+            }
+            let pane = selected;
             if !pane.state().is_empty() {
                 let stale = self.servers[id].stale();
-                ui.colored_label(
-                    if stale { DIM } else { tone(pane.state()) },
-                    format!("{} · {}", pane.status_source(), pane.state()),
+                let status = if compact {
+                    pane.state().to_owned()
+                } else {
+                    format!("{} · {}", pane.status_source(), pane.state())
+                };
+                ui.add(
+                    egui::Label::new(Text::new(status).color(if stale {
+                        DIM
+                    } else {
+                        tone(pane.state())
+                    }))
+                    .truncate(),
                 );
                 if pane.work != Default::default() {
                     ui.colored_label(tone("background"), pane.work.label());
                 }
             } else {
                 ui.weak("No pane event")
-                    .on_hover_text("Settings → Agent status and setup");
+                    .on_hover_text("Settings → Notifications → Agent status and setup");
             }
         });
-        let pane = &row.panes[index];
+        let pane = selected;
         if !self
             .watch
             .as_ref()
@@ -173,62 +252,108 @@ impl App {
             }
             return;
         };
+        w.manual = manual;
         let mut open = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                if w.paused || w.failed || stale {
-                    GOLD
+        // A poll may change the preview between press and release. The watch
+        // token also invalidates a menu if the same pane is selected again.
+        ui.push_id(("preview-actions", w.token), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let retained = stale || w.failed || w.reconnecting;
+                ui.colored_label(
+                    if w.paused || retained || w.at.is_none() {
+                        GOLD
+                    } else {
+                        MINT
+                    },
+                    if stale {
+                        "STALE"
+                    } else if w.paused {
+                        "PAUSED"
+                    } else if w.failed {
+                        "NOT UPDATING"
+                    } else if w.reconnecting {
+                        "Reconnecting…"
+                    } else if w.at.is_none() {
+                        "Connecting…"
+                    } else {
+                        "● LIVE"
+                    },
+                );
+                if let Some(t) = w.at {
+                    let last = age(ui.ctx(), t);
+                    ui.label(if retained && !compact {
+                        format!("Last received {last}")
+                    } else {
+                        last
+                    });
+                }
+                if ui
+                    .add_enabled(
+                        !stale,
+                        egui::Button::new(if w.paused { "Resume" } else { "Pause" }),
+                    )
+                    .clicked()
+                {
+                    w.paused = !w.paused;
+                }
+                open = ui
+                    .add_enabled(!stale, primary("Open session"))
+                    .on_hover_text(
+                        "Attach to the active tmux pane, which may differ from this preview",
+                    )
+                    .on_disabled_hover_text("Available when the host is back online")
+                    .clicked();
+                let mut secondary = |ui: &mut Ui| {
+                    let copy = if retained {
+                        "Copy last output"
+                    } else {
+                        "Copy output"
+                    };
+                    if ui
+                        .add_enabled(
+                            w.at.is_some() && !w.snapshot.is_empty(),
+                            egui::Button::new(copy),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(w.snapshot.clone());
+                        if compact {
+                            ui.close_menu();
+                        }
+                    }
+                    if ui
+                        .add_enabled(!stale, egui::Button::new("External"))
+                        .clicked()
+                    {
+                        if compact {
+                            ui.close_menu();
+                        }
+                        if terminal::external(
+                            &self.servers[id].host,
+                            pane,
+                            self.prefs
+                                .terminal_executable(self.launch_terminal.as_deref()),
+                            self.handoff_errors.0.clone(),
+                        )
+                        .is_err()
+                        {
+                            self.notice.error(terminal::HANDOFF_ERROR);
+                        }
+                    }
+                    if ui.button("Copy attach").clicked() {
+                        if compact {
+                            ui.close_menu();
+                        }
+                        ui.ctx()
+                            .copy_text(terminal::command(&self.servers[id].host, pane));
+                    }
+                };
+                if compact {
+                    ui.menu_button("More", &mut secondary);
                 } else {
-                    MINT
-                },
-                if stale {
-                    "STALE"
-                } else if w.paused {
-                    "PAUSED"
-                } else if w.failed {
-                    "NOT UPDATING"
-                } else {
-                    "● LIVE"
-                },
-            );
-            if let Some(t) = w.at {
-                ui.label(age(ui.ctx(), t));
-            }
-            if ui
-                .add_enabled(
-                    !stale,
-                    egui::Button::new(if w.paused { "Resume" } else { "Pause" }),
-                )
-                .clicked()
-            {
-                w.paused = !w.paused;
-            }
-            if ui.button("Copy output").clicked() {
-                ui.ctx().copy_text(w.snapshot.clone());
-            }
-            if ui
-                .add_enabled(!stale, egui::Button::new("External"))
-                .clicked()
-                && terminal::external(
-                    &self.servers[id].host,
-                    pane,
-                    self.prefs
-                        .terminal_executable(self.launch_terminal.as_deref()),
-                    self.handoff_errors.0.clone(),
-                )
-                .is_err()
-            {
-                self.notice.error(terminal::HANDOFF_ERROR);
-            }
-            if ui.button("Copy attach").clicked() {
-                ui.ctx()
-                    .copy_text(terminal::command(&self.servers[id].host, pane));
-            }
-            open = ui
-                .add_enabled(!stale, primary("Open here"))
-                .on_hover_text("Enter opens the selected session")
-                .on_disabled_hover_text("Available when the host is back online")
-                .clicked();
+                    secondary(ui);
+                }
+            })
         });
         Frame::new()
             .fill(Color::from_rgb(11, 14, 18))

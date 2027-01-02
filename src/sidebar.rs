@@ -266,7 +266,8 @@ impl App {
 
     fn sidebar_footer(&mut self, ui: &mut Ui) {
         ui.separator();
-        ui.checkbox(&mut self.prefs.quiet, "Quiet mode");
+        ui.checkbox(&mut self.prefs.quiet, "Quiet mode")
+            .on_hover_text("Suppress desktop notifications. Alerts and history stay visible.");
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding.x = 7.;
             ui.spacing_mut().item_spacing.x = 5.;
@@ -279,10 +280,13 @@ impl App {
                 self.dialog = Some(Dialog::History);
                 self.host_drawer = false;
             }
-            let settings = ui.add(button("Settings"));
-            self.settings_badge(ui, &settings);
-            if settings.clicked() {
+            if ui
+                .add(button("Profiles"))
+                .on_hover_text("Manage saved hosts")
+                .clicked()
+            {
                 self.workspace.dashboard();
+                self.settings_section = dashboard::SettingsSection::Hosts;
                 self.settings = true;
                 self.host_drawer = false;
             }

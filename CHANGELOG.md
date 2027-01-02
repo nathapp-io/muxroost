@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fix Linux GTK and X11 linking on systems that discard unused libraries.
+- Cancel session and preview clicks when their target changes during a refresh. Wait for a fresh capture before marking resumed previews live.
+- Show the session first in Mini terminals, compact previews and same-host splits. Use Pin window to keep MuxRoost above other windows.
+- Label search and session controls for screen readers and accept numeric preview divider positions from assistive technology.
+- Preserve saved settings when adding an existing destination and confirm executable replacements. Keep ports and socket names visible in narrow titles.
+
+- Show the destination host in terminal and preview headers, narrow session lists and duplicate tabs. Start previews on the pane that needs attention and keep manual pane choices.
+- Ask before forgetting a profile. Show muted sessions and distinguish loading previews from live output.
+- Enable AccessKit, improve keyboard focus visibility and support keyboard resizing of the preview divider.
+- On new hosts, Enter now saves and connects. Choose Connect once for a temporary connection.
+- Group settings by task. Use Profiles in the sidebar to manage hosts, Open session to attach and New session to create.
+
 - Keep a close click on its original tab if a refresh removes that tab before release.
 - Keep tabs and restored placeholders when verbose SSH output accompanies a missing tmux executable.
 - Preserve saved stars and mutes when a temporary tmux path reaches a different server.

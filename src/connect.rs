@@ -118,7 +118,7 @@ pub fn hint(status: &str) -> &'static str {
         "Remote tmux not found" => "SSH reached the host. Run command -v tmux on the server. Install tmux if missing, or set tmux_path in the host config.",
         "Output exceeded 64 KiB" => "Inventory exceeds 64 KiB. Check shell startup output and the number and length of pane entries.",
         "Unexpected inventory" => "Unexpected output from the shell. Check startup messages and the tmux version.",
-        "No server" => "No sessions on this socket. Choose + Session to start one, or check the socket name in Edit host.",
+        "No server" => "No sessions on this socket. Choose New session to start one, or check the socket name in Edit host.",
         "SSH timed out" | "SSH connection failed" => "Check the network, VPN or jump host and test SSH in a terminal.",
         "Connecting" | "Online" => "",
         _ => "Run the copied diagnostic command in a terminal to see the exact error.",
